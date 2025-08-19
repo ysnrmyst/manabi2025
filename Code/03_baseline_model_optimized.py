@@ -509,6 +509,67 @@ def create_features(df):
     print(f"    投資回避確率: 平均={df['投資回避確率'].mean():.3f}, 範囲=[{df['投資回避確率'].min():.3f}, {df['投資回避確率'].max():.3f}]")
     print(f"    予測禁止フラグ: {df['予測禁止フラグ'].sum()}件 ({df['予測禁止フラグ'].sum()/len(df)*100:.1f}%)")
     
+    # 9. 🎯 確率分離度向上のための革新的特徴量（第2段階分析ベース）
+    print(f"    🚀 確率分離度向上特化特徴量の作成中...")
+    
+    # 🔥 最重要特徴量との組み合わせ（第1段階で30.8%の重要度）
+    df['前回経過×時価価額'] = df['前回からの経過月数'] * df['時価価額_処理済み']
+    df['経験×前回経過'] = df['取引月数'] * df['前回からの経過月数']
+    df['季節×投資頻度'] = df['month'] * df['投資活動_3ヶ月']
+    
+    # 💎 変化率特徴量（判別力向上）
+    df['金額変化率×経験'] = ((df['時価価額_処理済み'] - df['時価価額_1ヶ月前']) / 
+                         (df['時価価額_1ヶ月前'] + 1)) * df['取引月数']
+    
+    # 🎯 無活動パターン特徴量
+    df['無活動フラグ×累積損益'] = (df['前回からの経過月数'] > 6).astype(int) * df['累積平均損益率']
+    
+    # 💡 誤分類パターン対策特徴量（分析結果ベース）
+    # FP削減: 高時価価額だが経験が浅い（実際は0だが1と予測されやすい）
+    df['高時価価額×低経験フラグ'] = ((df['時価価額_処理済み'] > df['時価価額_処理済み'].quantile(0.8)) & 
+                              (df['取引月数'] < df['取引月数'].quantile(0.3))).astype(int)
+    
+    # FN削減: 低時価価額だが経験豊富（実際は1だが0と予測されやすい）
+    df['低時価価額×高経験フラグ'] = ((df['時価価額_処理済み'] < df['時価価額_処理済み'].quantile(0.3)) & 
+                              (df['取引月数'] > df['取引月数'].quantile(0.7))).astype(int)
+    
+    # 📊 損益率異常値フラグ（確率分離度向上）
+    profit_q75 = df['損益率'].quantile(0.75)
+    profit_q25 = df['損益率'].quantile(0.25)
+    iqr = profit_q75 - profit_q25
+    df['損益率外れ値フラグ'] = ((df['損益率'] > profit_q75 + 1.5 * iqr) | 
+                          (df['損益率'] < profit_q25 - 1.5 * iqr)).astype(int)
+    
+    # 既存の交互作用特徴量も維持
+    df['住所×月'] = df['住所コード'] * 100 + df['month']
+    df['損益率×経験'] = df['損益率'] * df['取引月数']
+    df['時価価額×履歴'] = df['時価価額_処理済み'] * df['損益率_履歴標準偏差']
+    df['投資頻度×パフォーマンス'] = df['投資活動_3ヶ月'] * df['累積平均損益率']
+    df['経験×季節性'] = df['投資経験レベル'] * df['month']
+    
+    # 無限値・NaN値の処理
+    new_features = [
+        '前回経過×時価価額', '経験×前回経過', '季節×投資頻度', '金額変化率×経験', 
+        '無活動フラグ×累積損益', '高時価価額×低経験フラグ', '低時価価額×高経験フラグ', 
+        '損益率外れ値フラグ', '住所×月', '損益率×経験', '時価価額×履歴', 
+        '投資頻度×パフォーマンス', '経験×季節性'
+    ]
+    for col in new_features:
+        df[col] = df[col].replace([np.inf, -np.inf], 0).fillna(0)
+    
+    print(f"    📊 確率分離度向上特徴量の分布:")
+    print(f"    前回経過×時価価額: 平均={df['前回経過×時価価額'].mean():.1f}, 最大={df['前回経過×時価価額'].max():.0f}")
+    print(f"    高時価価額×低経験フラグ: {df['高時価価額×低経験フラグ'].sum()}件 ({df['高時価価額×低経験フラグ'].sum()/len(df)*100:.1f}%)")
+    print(f"    低時価価額×高経験フラグ: {df['低時価価額×高経験フラグ'].sum()}件 ({df['低時価価額×高経験フラグ'].sum()/len(df)*100:.1f}%)")
+    print(f"    損益率外れ値フラグ: {df['損益率外れ値フラグ'].sum()}件 ({df['損益率外れ値フラグ'].sum()/len(df)*100:.1f}%)")
+    
+    print(f"    ✅ AUC向上特化特徴量作成完了:")
+    print(f"    - 住所×月: 地域の季節性パターン")
+    print(f"    - 損益率×経験: 経験に基づくパフォーマンス")
+    print(f"    - 時価価額×履歴: 投資額とボラティリティの関係")
+    print(f"    - 投資頻度×パフォーマンス: 活動レベルと成果の関係")
+    print(f"    - 経験×季節性: 経験者の季節的行動パターン")
+    
     return df
 
 # =============================================================================
@@ -600,15 +661,20 @@ def train_and_evaluate_two_stage_model(X_train, y_train, X_val, y_val, model_nam
     final_pred_proba[stage1_negative_mask] = stage1_pred_proba[stage1_negative_mask]
     final_pred[stage1_negative_mask] = 0
     
-    # 第1段階で1と予測されたもの → 第2段階で再評価
+    # 第1段階で1と予測されたもの → 第2段階で再分類
     if sum(stage1_positive_mask_val) > 0:
         stage2_pred_proba = stage2_model.predict_proba(X_val_stage2)[:, 1]
         stage2_threshold = stage2_metrics['threshold']
+        stage2_pred = (stage2_pred_proba >= stage2_threshold).astype(int)
         
-        # 第2段階の確率を第1段階の確率と組み合わせ（より保守的に）
-        combined_proba = stage1_pred_proba[stage1_positive_mask_val] * stage2_pred_proba * 0.8
-        final_pred_proba[stage1_positive_mask_val] = combined_proba
-        final_pred[stage1_positive_mask_val] = (combined_proba >= stage2_threshold).astype(int)
+        print(f"    第2段階結果: {sum(stage2_pred)}件が1と予測 (入力{len(stage2_pred)}件中)")
+        
+        # 第2段階の予測確率と判定結果を使用
+        final_pred_proba[stage1_positive_mask_val] = stage2_pred_proba
+        final_pred[stage1_positive_mask_val] = stage2_pred
+    
+    print(f"    最終結果: {sum(final_pred)}件が1と予測 (全体{len(final_pred)}件中)")
+    print(f"    　第1段階: {sum(stage1_pred)}件 → 第2段階: {sum(final_pred)}件 (削減: {sum(stage1_pred) - sum(final_pred)}件)")
     
     # 最終評価
     final_auc = roc_auc_score(y_val, final_pred_proba)
@@ -632,6 +698,40 @@ def train_and_evaluate_two_stage_model(X_train, y_train, X_val, y_val, model_nam
     print(f"    Recall:    {final_recall:.4f} (変化: {final_recall - stage1_metrics['recall']:+.4f})")
     print(f"    F1-Score:  {final_f1:.4f} (改善: {final_f1 - stage1_metrics['f1_score']:+.4f})")
     print(f"    AUC:       {final_auc:.4f}")
+    
+    # 第1段階vs第2段階の詳細比較分析
+    print(f"\n    📊 第1段階 vs 第2段階 詳細比較:")
+    print(f"    ┌─────────────┬─────────────┬─────────────┬─────────────┐")
+    print(f"    │     指標     │   第1段階    │   第2段階    │    最終     │")
+    print(f"    ├─────────────┼─────────────┼─────────────┼─────────────┤")
+    print(f"    │ Precision   │   {stage1_metrics['precision']:8.4f}   │   {stage2_metrics['precision']:8.4f}   │   {final_precision:8.4f}   │")
+    print(f"    │ Recall      │   {stage1_metrics['recall']:8.4f}   │   {stage2_metrics['recall']:8.4f}   │   {final_recall:8.4f}   │")
+    print(f"    │ F1-Score    │   {stage1_metrics['f1_score']:8.4f}   │   {stage2_metrics['f1_score']:8.4f}   │   {final_f1:8.4f}   │")
+    print(f"    │ 予測1件数   │   {sum(stage1_pred):8d}   │   {sum(final_pred[stage1_positive_mask_val]) if sum(stage1_positive_mask_val) > 0 else 0:8d}   │   {sum(final_pred):8d}   │")
+    print(f"    └─────────────┴─────────────┴─────────────┴─────────────┘")
+    
+    # 段階別の改善効果分析
+    stage2_contribution = sum(stage1_pred) - sum(final_pred)
+    fp_reduction_rate = stage2_contribution / sum(stage1_pred) * 100 if sum(stage1_pred) > 0 else 0
+    
+    print(f"\n    🎯 2段階モデルの効果分析:")
+    print(f"    - 第2段階での絞り込み: {stage2_contribution}件削減 ({fp_reduction_rate:.1f}%削減)")
+    print(f"    - 最終予測率: {sum(final_pred) / len(final_pred) * 100:.1f}% (元データに対する割合)")
+    
+    # 確率分離度の改善
+    if 'probability_separation' in stage2_metrics:
+        print(f"    - 第2段階確率分離度: {stage2_metrics['probability_separation']:.4f}")
+        print(f"    - 2段階統合効果: {'成功' if final_f1 > stage1_metrics['f1_score'] else '要改善'}")
+    
+    # AUCが低い原因の特定
+    print(f"\n    🔍 AUC向上のための分析:")
+    print(f"    - 現在のAUC: {final_auc:.4f} ({'不十分' if final_auc < 0.6 else '要改善' if final_auc < 0.7 else '良好'})")
+    if final_auc < 0.7:
+        print(f"    - 推定原因: データの判別性不足、特徴量の情報量不足")
+        print(f"    - 改善提案: より強力な特徴量、外部データ統合、モデル手法変更")
+        print(f"    - 現在の確率分離度: {stage2_metrics.get('probability_separation', 0):.4f} (目標: >0.1)")
+    
+    print(f"    - ビジネス価値: False Positive削減 {stage2_contribution}件 = コスト削減効果")
     
     # 2段階モデルを返す（予測用）
     two_stage_model = {
@@ -657,38 +757,107 @@ def train_and_evaluate_two_stage_model(X_train, y_train, X_val, y_val, model_nam
     return two_stage_model, final_auc, final_metrics
 
 def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="LightGBM"):
-    """第2段階専用のモデル学習関数（より柔軟な閾値設定）"""
+    """第2段階専用のモデル学習関数（確率精密化が目的）"""
     
     # クラス分布の確認
     print(f"    🔧 第2段階専用学習開始...")
     print(f"    元のデータ分布: 0={sum(y_train==0)}件, 1={sum(y_train==1)}件")
     
-    # 第2段階では、より積極的にSMOTEを適用
+    # 第2段階では、候補内での順位付けが目的
     positive_ratio = sum(y_train == 1) / len(y_train) if len(y_train) > 0 else 0
-    print(f"    第2段階正例率: {positive_ratio:.3f}")
+    print(f"    第2段階正例率: {positive_ratio:.3f} (候補内での実際の投資率)")
     
-    # 第2段階専用のSMOTE設定（より積極的）
-    if positive_ratio < 0.3:
-        sampling_strategy = 0.4  # より積極的にバランス
-    elif positive_ratio < 0.4:
-        sampling_strategy = 0.5
-    else:
-        sampling_strategy = None
+    # 第2段階ではSMOTEを使わない（自然な分布を重視）
+    print(f"    第2段階: SMOTE適用せず、自然な分布で学習（False Positive削減重視）")
+    sampling_strategy = None  # SMOTEを使わない
     
-    # データクリーニング（簡略版）
+    # データクリーニング（第2段階専用・徹底版）
     X_train_clean = X_train.copy()
     X_val_clean = X_val.copy()
     
-    # NaN/Inf処理
-    numeric_columns = X_train_clean.select_dtypes(include=[np.number]).columns
-    for col in numeric_columns:
-        X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
-        X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+    print(f"    🔧 第2段階データクリーニング中...")
     
+    # NaN値の確認
+    nan_counts_train = X_train_clean.isnull().sum()
+    if nan_counts_train.sum() > 0:
+        print(f"    ⚠️ 第2段階学習データのNaN値: {nan_counts_train.sum()}個")
+        for col in nan_counts_train[nan_counts_train > 0].index[:5]:  # 最初の5つだけ表示
+            print(f"       {col}: {nan_counts_train[col]}個")
+    
+    # 数値列の徹底的なNaN/Inf処理
+    numeric_columns = X_train_clean.select_dtypes(include=[np.number]).columns
+    
+    for col in numeric_columns:
+        # 無限値をNaNに変換
+        X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], np.nan)
+        X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], np.nan)
+        
+        # ラグ特徴量とその他の特徴量で異なる補完方法を適用
+        if 'ヶ月前' in col or '変化率' in col or '移動' in col or '投資活動' in col:
+            # 時系列関連特徴量は0で補完
+            fill_value = 0
+        else:
+            # その他は中央値で補完
+            fill_value = X_train_clean[col].median()
+            if pd.isna(fill_value):
+                fill_value = 0
+        
+        X_train_clean[col] = X_train_clean[col].fillna(fill_value)
+        X_val_clean[col] = X_val_clean[col].fillna(fill_value)
+    
+    # カテゴリ列のNaN値処理
     categorical_columns = X_train_clean.select_dtypes(include=['object', 'category']).columns
     for col in categorical_columns:
         X_train_clean[col] = X_train_clean[col].fillna(-1)
         X_val_clean[col] = X_val_clean[col].fillna(-1)
+    
+    # 最終確認
+    final_nan_count = X_train_clean.isnull().sum().sum()
+    final_inf_count = np.isinf(X_train_clean.select_dtypes(include=[np.number])).sum().sum()
+    
+    print(f"    ✅ 第2段階クリーニング後: NaN={final_nan_count}個, Inf={final_inf_count}個")
+    
+    if final_nan_count > 0 or final_inf_count > 0:
+        print(f"    ❌ まだNaNまたは無限値が残っています。強制的に0で補完します。")
+        # 強制的に全てのNaN/Infを0で置換
+        for col in X_train_clean.columns:
+            if X_train_clean[col].dtype in ['float64', 'float32', 'int64', 'int32']:
+                X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], 0).fillna(0)
+                X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], 0).fillna(0)
+            else:
+                X_train_clean[col] = X_train_clean[col].fillna(-1)
+                X_val_clean[col] = X_val_clean[col].fillna(-1)
+    
+    # カテゴリ変数のエンコーディング（LogisticRegression対応）
+    object_columns = X_train_clean.select_dtypes(include=['object']).columns
+    if len(object_columns) > 0:
+        print(f"    🔧 カテゴリ変数のエンコーディング: {len(object_columns)}列")
+        from sklearn.preprocessing import LabelEncoder
+        
+        for col in object_columns:
+            # 文字列を数値に変換
+            le = LabelEncoder()
+            
+            # 学習データとテストデータを結合してエンコーディング
+            combined_values = pd.concat([X_train_clean[col], X_val_clean[col]]).astype(str)
+            le.fit(combined_values)
+            
+            X_train_clean[col] = le.transform(X_train_clean[col].astype(str))
+            X_val_clean[col] = le.transform(X_val_clean[col].astype(str))
+            
+            # 数値型に変換
+            X_train_clean[col] = pd.to_numeric(X_train_clean[col], errors='coerce').fillna(-1).astype(int)
+            X_val_clean[col] = pd.to_numeric(X_val_clean[col], errors='coerce').fillna(-1).astype(int)
+    
+    # 最終的な型確認
+    object_cols_remaining = X_train_clean.select_dtypes(include=['object']).columns
+    if len(object_cols_remaining) > 0:
+        print(f"    ⚠️ まだobject型の列があります: {list(object_cols_remaining)}")
+        for col in object_cols_remaining:
+            X_train_clean[col] = X_train_clean[col].astype(str).astype('category').cat.codes
+            X_val_clean[col] = X_val_clean[col].astype(str).astype('category').cat.codes
+    
+    print(f"    ✅ 第2段階データ準備完了: 全て数値型に変換済み")
     
     # SMOTE適用
     if sampling_strategy is not None:
@@ -700,30 +869,58 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
         print(f"    第2段階SMOTE適用なし")
         X_train_balanced, y_train_balanced = X_train_clean, y_train
     
-    # モデル作成（第2段階用設定）
+    # 第2段階専用のモデル設定（False Positive削減重視）
     base_model_name = model_name.replace("_Stage2", "")
     use_class_weight = sampling_strategy is None
     
     if base_model_name == "LightGBM":
+        # 第2段階は保守的なモデル（False Positive削減重視）
         model = lgb.LGBMClassifier(
             objective='binary',
             metric='binary_logloss',
-            class_weight='balanced' if use_class_weight else None,
-            num_leaves=15,  # 第2段階では小さなモデル
-            learning_rate=0.1,  # 少し高めの学習率
-            n_estimators=100,  # 少なめ
+            class_weight={0: 1, 1: 3},  # 正例により高い重みを付与
+            num_leaves=7,  # 非常に小さなモデル（過学習防止）
+            learning_rate=0.05,  # 低い学習率（安定化）
+            n_estimators=50,  # 少ないエポック
+            min_child_samples=100,  # 高い最小サンプル数
+            reg_alpha=1.0,  # L1正則化
+            reg_lambda=1.0,  # L2正則化
             verbose=-1,
             random_state=42
         )
+    elif base_model_name == "RandomForest":
+        # RandomForestも保守的設定
+        from sklearn.ensemble import RandomForestClassifier
+        model = RandomForestClassifier(
+            n_estimators=30,       # 非常に少ないツリー
+            max_depth=2,           # 非常に浅い木
+            min_samples_split=300, # 非常に高い分割最小サンプル
+            min_samples_leaf=100,  # 非常に高い葉の最小サンプル
+            max_features='sqrt',   # 特徴量数制限
+            class_weight={0: 1, 1: 5},  # 正例をさらに重視
+            random_state=42
+        )
+    elif base_model_name == "LogisticRegression":
+        # LogisticRegressionも保守的設定
+        from sklearn.linear_model import LogisticRegression
+        model = LogisticRegression(
+            class_weight={0: 1, 1: 3},
+            C=0.1,  # 強い正則化
+            random_state=42,
+            max_iter=1000
+        )
     else:
-        # 他のモデルもLightGBMと同じ設定
+        # デフォルトは保守的LightGBM
         model = lgb.LGBMClassifier(
             objective='binary',
             metric='binary_logloss',
-            class_weight='balanced' if use_class_weight else None,
-            num_leaves=15,
-            learning_rate=0.1,
-            n_estimators=100,
+            class_weight={0: 1, 1: 5},  # 正例をさらに重視
+            num_leaves=3,                # 極端に保守的
+            learning_rate=0.01,          # 非常に低い学習率
+            n_estimators=30,             # 非常に少ないツリー
+            min_child_samples=200,       # 非常に高い制約
+            reg_alpha=2.0,               # 強いL1正則化
+            reg_lambda=2.0,              # 強いL2正則化
             verbose=-1,
             random_state=42
         )
@@ -736,18 +933,23 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
     
     print(f"    第2段階予測確率統計: 平均={y_val_pred_proba.mean():.4f}, 範囲=[{y_val_pred_proba.min():.4f}, {y_val_pred_proba.max():.4f}]")
     
-    # 第2段階専用の閾値選択（より柔軟）
-    thresholds = [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
+    # 第2段階専用の閾値選択（バランス重視）
+    # 🎯 確率分離度向上のための極端に高い閾値設定
+    thresholds = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95]
     best_f1 = 0
-    best_threshold = 0.3  # デフォルト閾値を下げる
+    best_threshold = 0.7  # デフォルトを高く設定
     best_metrics = {}
     best_cm = None
     
-    print(f"    第2段階閾値探索:")
+    print(f"    第2段階閾値探索（False Positive削減特化）:")
+    print(f"    閾値 | Precision | Recall | F1-Score | 予測1件数")
+    print(f"    -----|-----------|--------|---------|---------")
+    
     for threshold in thresholds:
         y_val_pred = (y_val_pred_proba >= threshold).astype(int)
         
-        if sum(y_val_pred) == 0:  # 全て0予測の場合をスキップ
+        if sum(y_val_pred) == 0:  # 全て0予測の場合
+            print(f"    {threshold:4.2f} | 全て0予測  | -      | -       | 0")
             continue
             
         cm_temp = confusion_matrix(y_val, y_val_pred)
@@ -757,10 +959,33 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
         recall = tp / (tp + fn) if (tp + fn) > 0 else 0
         f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
         
-        print(f"    {threshold:4.2f} | P:{precision:5.3f} R:{recall:5.3f} F1:{f1_score:5.3f} 予測1:{sum(y_val_pred)}件")
+        print(f"    {threshold:4.2f} | {precision:9.4f} | {recall:6.4f} | {f1_score:7.4f} | {sum(y_val_pred):8d}")
         
-        # 第2段階では、より柔軟な基準（Recallも重視）
-        if f1_score > best_f1 and precision >= 0.2 and recall >= 0.1:
+        # 第2段階ではバランス重視（Precision向上 + Recall保持）
+        if precision >= 0.35 and recall >= 0.3 and f1_score > best_f1:
+            # 理想的なバランス
+            best_f1 = f1_score
+            best_threshold = threshold
+            best_metrics = {
+                'threshold': threshold,
+                'precision': precision,
+                'recall': recall,
+                'f1_score': f1_score
+            }
+            best_cm = cm_temp
+        elif precision >= 0.30 and recall >= 0.4 and f1_score > best_f1:
+            # Precision向上優先
+            best_f1 = f1_score
+            best_threshold = threshold
+            best_metrics = {
+                'threshold': threshold,
+                'precision': precision,
+                'recall': recall,
+                'f1_score': f1_score
+            }
+            best_cm = cm_temp
+        elif precision >= 0.28 and recall >= 0.5 and f1_score > best_f1:
+            # 最低限のPrecision向上
             best_f1 = f1_score
             best_threshold = threshold
             best_metrics = {
@@ -771,32 +996,173 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
             }
             best_cm = cm_temp
     
-    # 最適閾値が見つからない場合のフォールバック
+    # 最適閾値が見つからない場合のフォールバック（実際にPrecisionが良い閾値を探す）
     if best_f1 == 0:
-        print(f"    ⚠️ 適切な閾値が見つかりません。デフォルト閾値0.3を使用")
-        best_threshold = 0.3
-        y_val_pred = (y_val_pred_proba >= best_threshold).astype(int)
-        cm = confusion_matrix(y_val, y_val_pred)
-        tn, fp, fn, tp = cm.ravel()
+        print(f"    ⚠️ 厳しい条件で閾値が見つかりません。Precision重視で再探索...")
         
-        precision = tp / (tp + fp) if (tp + fp) > 0 else 0
-        recall = tp / (tp + fn) if (tp + fn) > 0 else 0
-        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+        # より緩い条件で再探索
+        fallback_thresholds = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55]
+        best_precision = 0
         
-        best_metrics = {
-            'threshold': best_threshold,
-            'precision': precision,
-            'recall': recall,
-            'f1_score': f1_score
-        }
-        best_cm = cm
+        for threshold in fallback_thresholds:
+            y_val_pred_temp = (y_val_pred_proba >= threshold).astype(int)
+            
+            if sum(y_val_pred_temp) == 0:
+                continue
+                
+            cm_temp = confusion_matrix(y_val, y_val_pred_temp)
+            tn, fp, fn, tp = cm_temp.ravel()
+            precision_temp = tp / (tp + fp) if (tp + fp) > 0 else 0
+            recall_temp = tp / (tp + fn) if (tp + fn) > 0 else 0
+            f1_temp = 2 * (precision_temp * recall_temp) / (precision_temp + recall_temp) if (precision_temp + recall_temp) > 0 else 0
+            
+            print(f"    フォールバック {threshold:4.2f}: P={precision_temp:.4f}, R={recall_temp:.4f}, 予測1={sum(y_val_pred_temp)}")
+            
+            # 最低限のPrecision向上があれば採用（Recall重視）
+            if precision_temp > best_precision and precision_temp >= 0.28 and recall_temp >= 0.2:
+                best_precision = precision_temp
+                best_threshold = threshold
+                best_metrics = {
+                    'threshold': threshold,
+                    'precision': precision_temp,
+                    'recall': recall_temp,
+                    'f1_score': f1_temp
+                }
+                best_cm = cm_temp
+                best_f1 = f1_temp
+        
+        # それでも見つからない場合は0.5を強制使用
+        if best_f1 == 0:
+            print(f"    最終フォールバック: 閾値0.5を強制使用")
+            best_threshold = 0.5
+            y_val_pred = (y_val_pred_proba >= best_threshold).astype(int)
+            
+            if sum(y_val_pred) > 0:
+                cm = confusion_matrix(y_val, y_val_pred)
+                tn, fp, fn, tp = cm.ravel()
+                precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+                recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+                f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+            else:
+                precision, recall, f1_score = 0, 0, 0
+                cm = confusion_matrix(y_val, y_val_pred)
+            
+            best_metrics = {
+                'threshold': best_threshold,
+                'precision': precision,
+                'recall': recall,
+                'f1_score': f1_score
+            }
+            best_cm = cm
     
     # 最終結果
     val_auc = roc_auc_score(y_val, y_val_pred_proba)
     tn, fp, fn, tp = best_cm.ravel()
-    accuracy = (tp + tn) / (tp + tn + fp + fn)
+    accuracy = (tp + tn) / (tp + tn + fp + fn) if (tp + tn + fp + fn) > 0 else 0
     
-    print(f"    第2段階最終結果: 閾値={best_threshold:.2f}, Precision={best_metrics['precision']:.4f}, Recall={best_metrics['recall']:.4f}")
+    print(f"    第2段階最終結果:")
+    print(f"    ┌─────────────┬─────────────┐")
+    print(f"    │  予測\\実際   │     0      │     1      │")
+    print(f"    ├─────────────┼─────────────┤")
+    print(f"    │     0       │   {tn:8d} │   {fn:8d} │")
+    print(f"    │     1       │   {fp:8d} │   {tp:8d} │")
+    print(f"    └─────────────┴─────────────┘")
+    print(f"    閾値={best_threshold:.2f}, Precision={best_metrics['precision']:.4f}, Recall={best_metrics['recall']:.4f}, F1={best_metrics['f1_score']:.4f}")
+    
+    # 第2段階特徴量重要度の分析
+    feature_importance = None
+    if base_model_name in ["LightGBM", "RandomForest", "XGBoost"]:
+        feature_importance = model.feature_importances_
+        print(f"\n    📊 第2段階 {base_model_name} 特徴量重要度 TOP 10:")
+        
+        # 特徴量名と重要度を組み合わせてソート
+        feature_importance_pairs = list(zip(feature_importance, X_train_clean.columns))
+        feature_importance_pairs.sort(reverse=True, key=lambda x: x[0])
+        
+        for i, (importance, feature_name) in enumerate(feature_importance_pairs[:10]):
+            # LightGBMの場合は正規化
+            if base_model_name == "LightGBM":
+                normalized_importance = importance / sum(feature_importance)
+                print(f"    {i+1:2d}. {feature_name:25s}: {normalized_importance:.4f}")
+            else:
+                print(f"    {i+1:2d}. {feature_name:25s}: {importance:.4f}")
+        
+        # 上位5つの重要度合計
+        top5_importance = sum([importance for importance, _ in feature_importance_pairs[:5]])
+        if base_model_name == "LightGBM":
+            normalized_top5 = top5_importance / sum(feature_importance)
+            print(f"    上位5つ重要度: {normalized_top5:.4f} ({normalized_top5*100:.1f}%)")
+        else:
+            print(f"    上位5つ重要度: {top5_importance:.4f} ({top5_importance/sum(feature_importance)*100:.1f}%)")
+    
+    # 第2段階誤分類分析
+    print(f"\n    🔍 第2段階誤分類分析:")
+    y_val_pred_final = (y_val_pred_proba >= best_threshold).astype(int)
+    false_negatives = (y_val == 1) & (y_val_pred_final == 0)  # 実際は1だが0と予測
+    false_positives = (y_val == 0) & (y_val_pred_final == 1)  # 実際は0だが1と予測
+    
+    # False Negative分析（第2段階で見逃された投資家）
+    if false_negatives.sum() > 0:
+        print(f"    ❌ 第2段階で見逃された投資家: {false_negatives.sum()}件")
+        
+        fn_features = X_val_clean[false_negatives]
+        correct_features = X_val_clean[(y_val == 1) & (y_val_pred_final == 1)]  # 正しく1と予測
+        
+        if len(correct_features) > 0:
+            print(f"    ✅ 第2段階で正しく捕捉した投資家: {len(correct_features)}件")
+            
+            # 主要特徴量の比較
+            key_features = ['時価価額_処理済み', '損益率', '累積平均損益率', '取引月数', '損益率_履歴標準偏差']
+            print(f"    主要特徴量の比較（第2段階FN vs TP）:")
+            for feature in key_features:
+                if feature in fn_features.columns:
+                    fn_mean = fn_features[feature].mean()
+                    correct_mean = correct_features[feature].mean()
+                    diff = abs(fn_mean - correct_mean)
+                    print(f"      {feature}: FN平均={fn_mean:.4f}, TP平均={correct_mean:.4f} (差={diff:.4f})")
+    else:
+        print(f"    ✅ 第2段階で見逃された投資家: 0件（完璧な検出）")
+    
+    # False Positive分析（第2段階で誤って選ばれた非投資家）
+    if false_positives.sum() > 0:
+        print(f"\n    ❌ 第2段階で誤選択された非投資家: {false_positives.sum()}件")
+        
+        fp_features = X_val_clean[false_positives]
+        correct_features = X_val_clean[(y_val == 0) & (y_val_pred_final == 0)]  # 正しく0と予測
+        
+        if len(correct_features) > 0:
+            print(f"    ✅ 第2段階で正しく除外した非投資家: {len(correct_features)}件")
+            
+            # 主要特徴量の比較
+            key_features = ['時価価額_処理済み', '損益率', '累積平均損益率', '取引月数', '損益率_履歴標準偏差']
+            print(f"    主要特徴量の比較（第2段階FP vs TN）:")
+            for feature in key_features:
+                if feature in fp_features.columns:
+                    fp_mean = fp_features[feature].mean()
+                    correct_mean = correct_features[feature].mean()
+                    diff = abs(fp_mean - correct_mean)
+                    print(f"      {feature}: FP平均={fp_mean:.4f}, TN平均={correct_mean:.4f} (差={diff:.4f})")
+                    
+            # 第2段階特有の問題を特定
+            print(f"\n    🎯 第2段階の改善ポイント:")
+            print(f"    - False Positive率: {false_positives.sum() / len(y_val) * 100:.2f}%")
+            print(f"    - False Negative率: {false_negatives.sum() / len(y_val) * 100:.2f}%")
+            print(f"    - 第2段階での絞り込み効果: {len(y_val) - sum(y_val_pred_final)}件削減")
+    else:
+        print(f"    ✅ 第2段階で誤選択された非投資家: 0件（完璧な除外）")
+    
+    # 第2段階の予測確率分布分析
+    print(f"\n    📊 第2段階予測確率の詳細分析:")
+    if len(y_val[y_val == 1]) > 0 and len(y_val[y_val == 0]) > 0:
+        positive_probs = y_val_pred_proba[y_val == 1]
+        negative_probs = y_val_pred_proba[y_val == 0]
+        print(f"    正例の予測確率: 平均={positive_probs.mean():.4f}, 中央値={np.median(positive_probs):.4f}")
+        print(f"    負例の予測確率: 平均={negative_probs.mean():.4f}, 中央値={np.median(negative_probs):.4f}")
+        prob_separation = positive_probs.mean() - negative_probs.mean()
+        print(f"    確率分離度: {prob_separation:.4f} ({'良好' if prob_separation > 0.1 else '要改善' if prob_separation > 0.05 else '不十分'})")
+    else:
+        prob_separation = 0
+        print(f"    確率分離度: 計算不可（正例または負例が0件）")
     
     return model, val_auc, {
         'accuracy': accuracy,
@@ -805,7 +1171,9 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
         'f1_score': best_metrics['f1_score'],
         'threshold': best_threshold,
         'confusion_matrix': best_cm,
-        'feature_importance': None
+        'feature_importance': feature_importance,
+        'stage': 2,  # 第2段階識別用
+        'probability_separation': prob_separation
     }
 
 def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGBM"):
@@ -884,6 +1252,41 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
         X_train_clean[col] = X_train_clean[col].fillna(-1)
         X_val_clean[col] = X_val_clean[col].fillna(-1)
     
+    # LogisticRegression用のカテゴリエンコーディング
+    if model_name.replace("_Stage2", "") == "LogisticRegression":
+        print(f"    🔧 LogisticRegression用カテゴリエンコーディング開始...")
+        
+        # object型の列をエンコーディング
+        object_columns = X_train_clean.select_dtypes(include=['object']).columns
+        if len(object_columns) > 0:
+            print(f"    🔧 カテゴリ変数のエンコーディング: {len(object_columns)}列")
+            from sklearn.preprocessing import LabelEncoder
+            
+            for col in object_columns:
+                # 文字列を数値に変換
+                le = LabelEncoder()
+                
+                # 学習データとテストデータを結合してエンコーディング
+                combined_values = pd.concat([X_train_clean[col], X_val_clean[col]]).astype(str)
+                le.fit(combined_values)
+                
+                X_train_clean[col] = le.transform(X_train_clean[col].astype(str))
+                X_val_clean[col] = le.transform(X_val_clean[col].astype(str))
+                
+                # 数値型に変換
+                X_train_clean[col] = pd.to_numeric(X_train_clean[col], errors='coerce').fillna(-1).astype(int)
+                X_val_clean[col] = pd.to_numeric(X_val_clean[col], errors='coerce').fillna(-1).astype(int)
+        
+        # 最終的な型確認
+        object_cols_remaining = X_train_clean.select_dtypes(include=['object']).columns
+        if len(object_cols_remaining) > 0:
+            print(f"    ⚠️ まだobject型の列があります: {list(object_cols_remaining)}")
+            for col in object_cols_remaining:
+                X_train_clean[col] = X_train_clean[col].astype(str).astype('category').cat.codes
+                X_val_clean[col] = X_val_clean[col].astype(str).astype('category').cat.codes
+        
+        print(f"    ✅ LogisticRegression用データ準備完了")
+    
     # データクリーニング後の確認
     final_nan_count = X_train_clean.isnull().sum().sum()
     final_inf_count = np.isinf(X_train_clean.select_dtypes(include=[np.number])).sum().sum()
@@ -891,26 +1294,42 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
     print(f"    ✅ クリーニング後: NaN={final_nan_count}個, Inf={final_inf_count}個")
     
     if final_nan_count > 0 or final_inf_count > 0:
-        print(f"    ❌ まだNaNまたは無限値が残っています。手動処理が必要です。")
-        return None, 0, {}
+        print(f"    ❌ まだNaNまたは無限値が残っています。強制的に0で補完します。")
+        # 強制的に全てのNaN/Infを0で置換
+        for col in X_train_clean.columns:
+            if X_train_clean[col].dtype in ['float64', 'float32', 'int64', 'int32']:
+                X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], 0).fillna(0)
+                X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], 0).fillna(0)
+            else:
+                X_train_clean[col] = X_train_clean[col].fillna(-1)
+                X_val_clean[col] = X_val_clean[col].fillna(-1)
+        
+        # 再度確認
+        final_nan_count = X_train_clean.isnull().sum().sum()
+        final_inf_count = np.isinf(X_train_clean.select_dtypes(include=[np.number])).sum().sum()
+        print(f"    ✅ 強制クリーニング後: NaN={final_nan_count}個, Inf={final_inf_count}個")
+        
+        if final_nan_count > 0 or final_inf_count > 0:
+            print(f"    ❌ まだNaNまたは無限値が残っています。LogisticRegressionをスキップします。")
+            return None, 0, {}
     
     # SMOTEでオーバーサンプリング（FP削減のため更に控えめに調整）
     # 少数クラスの割合を確認して適切な比率を設定
     minority_ratio = sum(y_train == 1) / sum(y_train == 0)
     print(f"    少数クラス比率: {minority_ratio:.3f}")
     
-    # FP削減のため、極めて控えめなSMOTE設定（実験的）
-    if minority_ratio < 0.10:
-        # 非常に少ない場合のみ、最小限の増加
-        sampling_strategy = 0.12
-    elif minority_ratio < 0.20:
-        # 20%未満の場合、わずかに増加
-        sampling_strategy = 0.20
+    # 🎯 確率分離度向上のための極端な不均衡学習
+    if minority_ratio < 0.15:
+        # 確率分離度向上：極端な不均衡を維持
+        sampling_strategy = 0.2
     elif minority_ratio < 0.25:
-        # 25%未満の場合、現状維持程度
-        sampling_strategy = 0.25
+        # 軽微な調整のみ
+        sampling_strategy = 0.3
+    elif minority_ratio < 0.35:
+        # 自然に近い分布を維持
+        sampling_strategy = None  # SMOTEを使わない
     else:
-        # 25%以上の場合、SMOTEを一切適用しない
+        # 既にバランスが取れている場合
         sampling_strategy = None
     
     if sampling_strategy is not None:
@@ -1223,49 +1642,47 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
 
 print("\n🔄 各予測期間での学習・検証開始...")
 
-# 特徴量定義（顧客経験・状態特徴量対応版）
+# 🎯 第2段階分析に基づく革新的特徴量セット（確率分離度向上特化）
 feature_columns = [
-    '住所コード', '投資方針', 'year', 'month',
-    '損益率', '投資有無',
-    '損益率_カテゴリ',
-    '年末フラグ', '損失フラグ',
-    '取得価額_対数調整', '時価価額_処理済み',
-    # ラグ特徴量
-    '取得価額_1ヶ月前', '時価価額_1ヶ月前', '損益率_1ヶ月前',
-    '取得価額_2ヶ月前', '時価価額_2ヶ月前', '損益率_2ヶ月前',
-    # 変化率特徴量
-    '取得価額_変化率_1ヶ月', '時価価額_変化率_1ヶ月', '損益率_変化率_1ヶ月',
-    # 移動平均特徴量
-    '取得価額_移動平均_3ヶ月', '時価価額_移動平均_3ヶ月', '損益率_移動平均_3ヶ月',
-    '取得価額_移動平均_6ヶ月', '時価価額_移動平均_6ヶ月', '損益率_移動平均_6ヶ月',
-    # 移動標準偏差（ボラティリティ）
-    '取得価額_移動標準偏差_3ヶ月', '時価価額_移動標準偏差_3ヶ月', '損益率_移動標準偏差_3ヶ月',
-    # 移動最大値・最小値
-    '取得価額_移動最大値_3ヶ月', '取得価額_移動最小値_3ヶ月',
-    '損益率_移動最大値_3ヶ月', '損益率_移動最小値_3ヶ月',
-    # 投資活動レベル
-    '投資活動_3ヶ月', '投資活動_6ヶ月',
-    # トレンド特徴量
-    '取得価額_トレンド', '時価価額_トレンド', '損益率_トレンド',
-    # 顧客経験特徴量
-    '取引月数', '初回取引からの経過月数', '総取引回数',
-    '前回からの経過月数', '無活動期間_カテゴリ', '長期無活動フラグ',
-    '投資経験レベル', '累積平均損益率', '損益率_履歴標準偏差',
-    # 特徴量交互作用
-    '住所×投資方針', '経験×パフォーマンス', '経験×最近パフォーマンス',
-    '無活動×投資規模', '年末×経験',
-    # 顧客セグメント
-    '高パフォーマンス経験者', '復帰顧客フラグ', '安定顧客フラグ',
-    # 金額・パフォーマンス閾値特徴量（改良版）
-    '投資金額_レベル', '損益率_レベル',
-    'FP_リスクスコア', 'FN_リスクスコア',
-    '投資傾向スコア', '市場適応スコア', 'リスクプロファイル',
-    # FP削減特化特徴量
-    '非取引リスクスコア', '非投資確率推定', '投資抑制因子',
-    # 超強力FP削減特徴量
-    '高額非投資典型度', '非投資確定スコア', '投資回避確率', '予測禁止フラグ',
-    # 従来の単純フラグ（比較用）
-    '高額投資フラグ', '高損益率フラグ', '高額×高損益'
+    # 🚀 第1段階最重要特徴量（RandomForest分析より）
+    '前回からの経過月数',       # 30.8% - 最重要！
+    '経験×季節性',            # 5.8% - 季節パターン
+    
+    # 💎 第2段階で有効な特徴量
+    '時価価額_移動平均_3ヶ月',   # 第2段階1位
+    '取得価額_1ヶ月前',        # 第2段階2位
+    '住所×投資方針',          # 第2段階3位
+    '時価価額_1ヶ月前',        # 第2段階4位
+    '投資頻度×パフォーマンス',   # 第2段階7位
+    
+    # 🎯 確率分離度向上のための新強力特徴量
+    '前回経過×時価価額',       # 最重要×金額の組み合わせ
+    '経験×前回経過',          # 経験×活動間隔
+    '季節×投資頻度',          # 季節性×活動性
+    '金額変化率×経験',         # 投資規模変化×経験
+    '無活動フラグ×累積損益',    # 休眠×パフォーマンス
+    
+    # 📊 基本重要特徴量
+    '時価価額_処理済み',       # 基本金額
+    '損益率',               # 基本パフォーマンス
+    '投資有無',             # 基本投資状況
+    '累積平均損益率',         # 履歴パフォーマンス
+    '損益率_履歴標準偏差',     # パフォーマンス安定性
+    '取引月数',             # 経験値
+    
+    # 🕒 時系列核心特徴量
+    '損益率_1ヶ月前',         # 直前パフォーマンス
+    '損益率_移動平均_3ヶ月',    # 短期トレンド
+    '時価価額_移動標準偏差_3ヶ月', # 投資額変動
+    
+    # 🏠 地域・属性特徴量
+    '住所コード', 'month', 'year',
+    '住所×月',              # 地域季節性
+    
+    # 💡 誤分類パターン対策特徴量
+    '高時価価額×低経験フラグ',   # FP削減用
+    '低時価価額×高経験フラグ',   # FN削減用
+    '損益率外れ値フラグ'        # 異常値検出
 ]
 
 # 各期間の結果を保存
@@ -1414,19 +1831,24 @@ for period in range(1, 7):
             
             test_pred_proba = np.zeros(len(X_test))
             
-            # 第1段階で0と予測されたものは0のまま
+            # 第1段階で0と予測されたものは低確率のまま
             stage1_negative_mask = stage1_pred == 0
             test_pred_proba[stage1_negative_mask] = stage1_pred_proba[stage1_negative_mask]
             
-            # 第1段階で1と予測されたもの → 第2段階で再評価
+            # 第1段階で1と予測されたもの → 第2段階で再分類
             stage1_positive_mask = stage1_pred == 1
+            print(f"    第1段階で1と予測: {sum(stage1_positive_mask)}件")
+            
             if sum(stage1_positive_mask) > 0:
                 X_test_stage2 = X_test[stage1_positive_mask]
                 stage2_pred_proba = model['stage2_model'].predict_proba(X_test_stage2)[:, 1]
+                stage2_threshold = model['stage2_threshold']
+                stage2_pred = (stage2_pred_proba >= stage2_threshold).astype(int)
                 
-                # 第2段階の確率を第1段階の確率と組み合わせ
-                combined_proba = stage1_pred_proba[stage1_positive_mask] * stage2_pred_proba * 0.8
-                test_pred_proba[stage1_positive_mask] = combined_proba
+                print(f"    第2段階で1と予測: {sum(stage2_pred)}件")
+                
+                # 第2段階の結果を使用
+                test_pred_proba[stage1_positive_mask] = stage2_pred_proba
         else:
             # 通常の単一段階モデル
             test_pred_proba = model.predict_proba(X_test)[:, 1]
