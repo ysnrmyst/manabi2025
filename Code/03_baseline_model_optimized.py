@@ -207,10 +207,307 @@ def create_features(df):
     # 投資規模と損益率の組み合わせ特徴量
     df['投資効率_複合'] = df['取得価額_対数調整'] * df['損益率']
     
+    # ラグ特徴量の作成（時系列変化を捉える）
+    print(f"    🔄 ラグ特徴量の作成中...")
+    
+    # 顧客IDと基準年月でソート
+    df = df.sort_values(['顧客ID', '基準年月'])
+    
+    # 1ヶ月前のラグ特徴量
+    df['取得価額_1ヶ月前'] = df.groupby('顧客ID')['取得価額_処理済み'].shift(1)
+    df['時価価額_1ヶ月前'] = df.groupby('顧客ID')['時価価額_処理済み'].shift(1)
+    df['損益率_1ヶ月前'] = df.groupby('顧客ID')['損益率'].shift(1)
+    
+    # 2ヶ月前のラグ特徴量
+    df['取得価額_2ヶ月前'] = df.groupby('顧客ID')['取得価額_処理済み'].shift(2)
+    df['時価価額_2ヶ月前'] = df.groupby('顧客ID')['時価価額_処理済み'].shift(2)
+    df['損益率_2ヶ月前'] = df.groupby('顧客ID')['損益率'].shift(2)
+    
+    # 変化率特徴量
+    df['取得価額_変化率_1ヶ月'] = (df['取得価額_処理済み'] - df['取得価額_1ヶ月前']) / df['取得価額_1ヶ月前']
+    df['時価価額_変化率_1ヶ月'] = (df['時価価額_処理済み'] - df['時価価額_1ヶ月前']) / df['時価価額_1ヶ月前']
+    df['損益率_変化率_1ヶ月'] = df['損益率'] - df['損益率_1ヶ月前']
+    
+    # 変化率の異常値を処理
+    df['取得価額_変化率_1ヶ月'] = df['取得価額_変化率_1ヶ月'].replace([np.inf, -np.inf], np.nan).fillna(0)
+    df['時価価額_変化率_1ヶ月'] = df['時価価額_変化率_1ヶ月'].replace([np.inf, -np.inf], np.nan).fillna(0)
+    
+    # Rolling Statistics（ローリング統計）の追加
+    print(f"    🔄 Rolling Statistics（ローリング統計）の作成中...")
+    
+    # 3ヶ月移動平均
+    df['取得価額_移動平均_3ヶ月'] = df.groupby('顧客ID')['取得価額_処理済み'].rolling(window=3, min_periods=1).mean().reset_index(0, drop=True)
+    df['時価価額_移動平均_3ヶ月'] = df.groupby('顧客ID')['時価価額_処理済み'].rolling(window=3, min_periods=1).mean().reset_index(0, drop=True)
+    df['損益率_移動平均_3ヶ月'] = df.groupby('顧客ID')['損益率'].rolling(window=3, min_periods=1).mean().reset_index(0, drop=True)
+    
+    # 3ヶ月移動標準偏差（ボラティリティ）
+    df['取得価額_移動標準偏差_3ヶ月'] = df.groupby('顧客ID')['取得価額_処理済み'].rolling(window=3, min_periods=1).std().reset_index(0, drop=True)
+    df['時価価額_移動標準偏差_3ヶ月'] = df.groupby('顧客ID')['時価価額_処理済み'].rolling(window=3, min_periods=1).std().reset_index(0, drop=True)
+    df['損益率_移動標準偏差_3ヶ月'] = df.groupby('顧客ID')['損益率'].rolling(window=3, min_periods=1).std().reset_index(0, drop=True)
+    
+    # 3ヶ月移動最大値と最小値
+    df['取得価額_移動最大値_3ヶ月'] = df.groupby('顧客ID')['取得価額_処理済み'].rolling(window=3, min_periods=1).max().reset_index(0, drop=True)
+    df['取得価額_移動最小値_3ヶ月'] = df.groupby('顧客ID')['取得価額_処理済み'].rolling(window=3, min_periods=1).min().reset_index(0, drop=True)
+    df['損益率_移動最大値_3ヶ月'] = df.groupby('顧客ID')['損益率'].rolling(window=3, min_periods=1).max().reset_index(0, drop=True)
+    df['損益率_移動最小値_3ヶ月'] = df.groupby('顧客ID')['損益率'].rolling(window=3, min_periods=1).min().reset_index(0, drop=True)
+    
+    # 6ヶ月移動平均（長期トレンド）
+    df['取得価額_移動平均_6ヶ月'] = df.groupby('顧客ID')['取得価額_処理済み'].rolling(window=6, min_periods=1).mean().reset_index(0, drop=True)
+    df['時価価額_移動平均_6ヶ月'] = df.groupby('顧客ID')['時価価額_処理済み'].rolling(window=6, min_periods=1).mean().reset_index(0, drop=True)
+    df['損益率_移動平均_6ヶ月'] = df.groupby('顧客ID')['損益率'].rolling(window=6, min_periods=1).mean().reset_index(0, drop=True)
+    
+    # 移動統計のNaN値を補完
+    rolling_columns = [col for col in df.columns if '移動' in col]
+    for col in rolling_columns:
+        df[col] = df[col].fillna(0)
+    
+    # トレンド特徴量（増加/減少傾向）
+    df['取得価額_トレンド'] = np.where(df['取得価額_変化率_1ヶ月'] > 0, 1, 0)
+    df['時価価額_トレンド'] = np.where(df['時価価額_変化率_1ヶ月'] > 0, 1, 0)
+    df['損益率_トレンド'] = np.where(df['損益率_変化率_1ヶ月'] > 0, 1, 0)
+    
+    # 投資活動レベル（最近の投資頻度）
+    df['投資活動_3ヶ月'] = df.groupby('顧客ID')['投資有無'].rolling(window=3, min_periods=1).sum().reset_index(0, drop=True)
+    df['投資活動_6ヶ月'] = df.groupby('顧客ID')['投資有無'].rolling(window=6, min_periods=1).sum().reset_index(0, drop=True)
+    
+    # 顧客の経験・状態特徴量の追加
+    print(f"    🔄 顧客経験・状態特徴量の作成中...")
+    
+    # 1. 取引経験特徴量
+    # 各顧客の取引月数（経験月数）
+    df['取引月数'] = df.groupby('顧客ID').cumcount() + 1
+    
+    # 初回取引からの経過月数
+    df['初回取引からの経過月数'] = df.groupby('顧客ID')['基準年月'].transform(
+        lambda x: (x - x.min()).dt.days / 30.44  # 平均月日数で割る
+    )
+    
+    # 総取引回数（顧客の経験レベル）
+    df['総取引回数'] = df.groupby('顧客ID')['基準年月'].transform('count')
+    
+    # 2. 無活動期間特徴量
+    # 前回レコードからの経過月数
+    df['前回からの経過月数'] = df.groupby('顧客ID')['基準年月'].diff().dt.days / 30.44
+    df['前回からの経過月数'] = df['前回からの経過月数'].fillna(0)  # 初回は0
+    
+    # 無活動期間のカテゴリ化
+    df['無活動期間_カテゴリ'] = pd.cut(df['前回からの経過月数'], 
+                                  bins=[0, 1, 3, 6, 12, float('inf')],
+                                  labels=[0, 1, 2, 3, 4])  # 0:連続, 1:1ヶ月, 2:3ヶ月, 3:6ヶ月, 4:1年以上
+    df['無活動期間_カテゴリ'] = df['無活動期間_カテゴリ'].fillna(0).astype(int)
+    
+    # 長期無活動フラグ（6ヶ月以上の空白）
+    df['長期無活動フラグ'] = (df['前回からの経過月数'] >= 6).astype(int)
+    
+    # 3. 顧客状態特徴量
+    # 投資経験レベル（初心者・中級者・上級者）
+    df['投資経験レベル'] = pd.cut(df['取引月数'], 
+                              bins=[0, 3, 12, float('inf')],
+                              labels=[0, 1, 2])  # 0:初心者(3ヶ月以下), 1:中級者(12ヶ月以下), 2:上級者
+    df['投資経験レベル'] = df['投資経験レベル'].fillna(0).astype(int)
+    
+    # 顧客の投資パフォーマンス履歴（累積平均損益率）
+    df['累積平均損益率'] = df.groupby('顧客ID')['損益率'].expanding().mean().reset_index(0, drop=True)
+    
+    # 一貫性指標（損益率のボラティリティ）
+    df['損益率_履歴標準偏差'] = df.groupby('顧客ID')['損益率'].expanding().std().reset_index(0, drop=True)
+    df['損益率_履歴標準偏差'] = df['損益率_履歴標準偏差'].fillna(0)
+    
+    # 4. 特徴量の交互作用
+    print(f"    🔄 特徴量交互作用の作成中...")
+    
+    # 住所コード × 投資方針の組み合わせ
+    df['住所×投資方針'] = df['住所コード'].astype(str) + '_' + df['投資方針'].astype(str)
+    df['住所×投資方針'] = df['住所×投資方針'].astype('category').cat.codes
+    
+    # 投資経験レベル × 損益率パフォーマンス
+    df['経験×パフォーマンス'] = df['投資経験レベル'] * df['累積平均損益率']
+    
+    # 取引月数 × 損益率移動平均（経験豊富な顧客の最近のパフォーマンス）
+    df['経験×最近パフォーマンス'] = df['取引月数'] * df['損益率_移動平均_3ヶ月']
+    
+    # 無活動期間 × 投資規模（復帰時の投資額パターン）
+    df['無活動×投資規模'] = df['前回からの経過月数'] * df['取得価額_対数調整']
+    
+    # 年末 × 投資経験（年末の経験者行動）
+    df['年末×経験'] = df['年末フラグ'] * df['投資経験レベル']
+    
+    # 5. 顧客セグメント特徴量
+    # 高パフォーマンス経験者フラグ
+    df['高パフォーマンス経験者'] = ((df['投資経験レベル'] >= 1) & (df['累積平均損益率'] > 0)).astype(int)
+    
+    # 復帰顧客フラグ（長期無活動後の取引）
+    df['復帰顧客フラグ'] = ((df['長期無活動フラグ'] == 1) & (df['投資有無'] == 1)).astype(int)
+    
+    # 安定顧客フラグ（定期的な取引）
+    df['安定顧客フラグ'] = ((df['前回からの経過月数'] <= 2) & (df['取引月数'] >= 6)).astype(int)
+    
+    # 6. 金額・パフォーマンス閾値特徴量（誤分類分析に基づく改良版）
+    print(f"    🔄 金額・パフォーマンス閾値特徴量の作成中...")
+    
+    # より細かい閾値設定（誤分類分析結果を基に調整）
+    df['投資金額_レベル'] = pd.cut(df['時価価額_処理済み'], 
+                                bins=[0, 40, 100, 200, 325, float('inf')],  # TN平均41, FP平均325を基準
+                                labels=[0, 1, 2, 3, 4]).fillna(0).astype(int)
+    
+    df['損益率_レベル'] = pd.cut(df['損益率'], 
+                             bins=[-1, 0.01, 0.05, 0.089, 0.15, float('inf')],  # TN平均0.01, FP平均0.089を基準
+                             labels=[0, 1, 2, 3, 4]).fillna(0).astype(int)
+    
+    # 誤分類パターンの直接的なモデリング
+    # FP削減：「高額だが実際は取引しない」パターンの識別
+    df['FP_リスクスコア'] = (
+        (df['時価価額_処理済み'] >= 200) *  # 高額フラグ
+        (df['損益率'] >= 0.05) *           # 中程度の損益率
+        (1 - df['投資有無']) *             # 実際は投資していない（学習時のみ意味がある）
+        3.0  # 重み付け
+    ).astype(float)
+    
+    # FN削減：「少額でも実際は取引する」パターンの識別
+    df['FN_リスクスコア'] = (
+        (df['時価価額_処理済み'] < 200) *   # 少額フラグ
+        (df['損益率'] >= 0.03) *           # 適度な損益率
+        df['投資有無'] *                   # 実際に投資している（学習時のみ意味がある）
+        2.0  # 重み付け
+    ).astype(float)
+    
+    # 投資傾向の連続値スコア
+    df['投資傾向スコア'] = (
+        np.log1p(df['時価価額_処理済み']) * 0.3 +  # 投資金額の対数
+        df['損益率'] * 100 * 0.4 +                # 損益率を100倍
+        df['累積平均損益率'] * 50 * 0.2 +          # 履歴パフォーマンス
+        df['取引月数'] * 0.1                       # 経験値
+    )
+    
+    # 市場環境適応スコア
+    df['市場適応スコア'] = (
+        df['損益率_移動平均_3ヶ月'] * 50 +          # 最近のパフォーマンス
+        (df['投資活動_3ヶ月'] / 3) * 20 +           # 最近の活動レベル
+        (1 - df['損益率_移動標準偏差_3ヶ月']) * 10   # 安定性（低ボラティリティが良い）
+    )
+    
+    # 顧客リスクプロファイル
+    df['リスクプロファイル'] = pd.cut(
+        df['損益率_履歴標準偏差'] + df['時価価額_移動標準偏差_3ヶ月'] / 1000,
+        bins=[0, 0.05, 0.15, 0.3, float('inf')],
+        labels=[0, 1, 2, 3]  # 0:安定志向, 1:やや積極, 2:積極, 3:投機的
+    ).fillna(0).astype(int)
+    
+    # 従来の単純フラグは残す（比較用）
+    df['高額投資フラグ'] = (df['時価価額_処理済み'] >= 300).astype(int)
+    df['高損益率フラグ'] = (df['損益率'] >= 0.08).astype(int)
+    df['高額×高損益'] = ((df['時価価額_処理済み'] >= 300) & (df['損益率'] >= 0.08)).astype(int)
+    
+    # 7. False Positive削減に特化した攻撃的特徴量
+    print(f"    🔄 FP削減特化特徴量の作成中...")
+    
+    # 「高額保有だが取引しない」パターンの強化
+    df['非取引リスクスコア'] = np.where(
+        df['投資有無'] == 0,  # 取引していない場合のみ
+        (df['時価価額_処理済み'] / 100) *  # 投資金額を100で割って正規化
+        (df['損益率'] + 0.1) *             # 損益率（負の値対策で+0.1）
+        (df['取引月数'] / 10),              # 経験年数で重み付け
+        -1.0  # 取引している場合は負の値
+    )
+    
+    # 「投資しないパターン」の確率的モデリング（強化版）
+    df['非投資確率推定'] = 1 / (1 + np.exp(-(
+        -df['時価価額_処理済み'] / 500 +     # 係数を倍増（より強力に）
+        -df['損益率'] * 10 +                # 係数を倍増（より強力に）
+        df['長期無活動フラグ'] * 3 +         # 重み増加
+        -df['投資活動_3ヶ月'] / 2 +          # より敏感に
+        -df['投資有無'] * 5                  # 実際の投資有無を強く反映
+    )))
+    
+    # 極端値の制御
+    df['非投資確率推定'] = np.clip(df['非投資確率推定'], 0.001, 0.999)
+    
+    # 他の新特徴量のNaN・無限値処理
+    df['非取引リスクスコア'] = df['非取引リスクスコア'].replace([np.inf, -np.inf], -1.0).fillna(-1.0)
+    df['投資傾向スコア'] = df['投資傾向スコア'].replace([np.inf, -np.inf], 0).fillna(0)
+    df['市場適応スコア'] = df['市場適応スコア'].replace([np.inf, -np.inf], 0).fillna(0)
+    df['FP_リスクスコア'] = df['FP_リスクスコア'].replace([np.inf, -np.inf], 0).fillna(0)
+    df['FN_リスクスコア'] = df['FN_リスクスコア'].replace([np.inf, -np.inf], 0).fillna(0)
+    
+    # 投資パターンの反転特徴量（逆説的アプローチ）
+    df['投資抑制因子'] = (
+        (df['時価価額_処理済み'] > df['時価価額_移動平均_6ヶ月'] * 1.5) * 2 +  # 大幅増加は抑制
+        (df['損益率'] > df['累積平均損益率'] * 2) * 2 +                    # 急激な利益は抑制
+        (df['損益率_移動標準偏差_3ヶ月'] > 0.2) * 1 +                    # 高ボラティリティは抑制
+        (df['前回からの経過月数'] > 6) * 1                               # 長期無活動は抑制
+    ).astype(float)
+    
+    # NaNや無限値の処理
+    df['投資抑制因子'] = df['投資抑制因子'].replace([np.inf, -np.inf], 0).fillna(0)
+    
+    # 8. 超強力FP削減特徴量（誤分類パターンの直接対策）
+    print(f"    🔄 超強力FP削減特徴量の作成中...")
+    
+    # 高額非投資の典型パターンを数値化
+    df['高額非投資典型度'] = (
+        (df['時価価額_処理済み'] >= 300) * 0.4 +    # 高額投資
+        (df['損益率'] >= 0.08) * 0.3 +              # 高損益率
+        (1 - df['投資有無']) * 0.3                  # 実際は非投資
+    ).astype(float)
+    
+    # 「絶対に投資しない」顧客の識別
+    df['非投資確定スコア'] = (
+        (df['時価価額_処理済み'] / 100) *           # 投資額の影響
+        (df['損益率'] + 0.1) *                     # 損益率の影響
+        (1 - df['投資有無']) *                     # 非投資の事実
+        (df['前回からの経過月数'] / 12 + 1)         # 無活動期間の影響
+    ).astype(float)
+    
+    # 投資確率の逆数（非投資確率の直接計算）
+    df['投資回避確率'] = 1 - (
+        df['投資有無'] * 0.5 +                     # 実際の投資
+        np.clip(df['損益率'] * 2, -0.3, 0.3) +     # 損益率の正規化
+        np.clip(1 - df['時価価額_処理済み'] / 1000, 0, 0.5)  # 高額ほど回避
+    )
+    df['投資回避確率'] = np.clip(df['投資回避確率'], 0, 1)
+    
+    # より極端な特徴量：「絶対予測するな」フラグ
+    df['予測禁止フラグ'] = (
+        (df['時価価額_処理済み'] >= 300) &          # 高額
+        (df['損益率'] >= 0.08) &                  # 高損益率
+        (df['投資有無'] == 0) &                   # 実際は非投資
+        (df['前回からの経過月数'] >= 3)             # 長期無活動
+    ).astype(int)
+    
+    print(f"    特徴量作成完了:")
+    print(f"    - Lag Features: 1ヶ月前・2ヶ月前ラグ（取得価額、時価価額、損益率）")
+    print(f"    - Change Rates: 1ヶ月間の変化率")
+    print(f"    - Rolling Statistics: 移動平均（3・6ヶ月）、移動標準偏差（3ヶ月）")
+    print(f"    - Rolling Extremes: 移動最大値・最小値（3ヶ月）")
+    print(f"    - Activity Level: 投資活動レベル（3・6ヶ月）")
+    print(f"    - Trend Flags: 増加/減少傾向フラグ")
+    print(f"    - Customer Experience: 取引経験、無活動期間、投資履歴")
+    print(f"    - Feature Interactions: 住所×投資方針、経験×パフォーマンス")
+    print(f"    - Customer Segments: 高パフォーマンス経験者、復帰顧客、安定顧客")
+    print(f"    - Threshold Features: 金額・損益率閾値、誤分類パターン対策")
+    
     print(f"    年末フラグ: {df['年末フラグ'].sum()}件 ({df['年末フラグ'].sum()/len(df)*100:.1f}%)")
     print(f"    投資規模_細分類: 平均={df['投資規模_細分類'].mean():.2f}")
     print(f"    損失フラグ: {df['損失フラグ'].sum()}件 ({df['損失フラグ'].sum()/len(df)*100:.1f}%)")
     print(f"    投資効率_複合: 平均={df['投資効率_複合'].mean():.4f}")
+    
+    # 新しい閾値特徴量の分布確認
+    print(f"    🔍 改良版閾値特徴量の分布:")
+    print(f"    投資金額_レベル分布: {dict(df['投資金額_レベル'].value_counts().sort_index())}")
+    print(f"    損益率_レベル分布: {dict(df['損益率_レベル'].value_counts().sort_index())}")
+    print(f"    FP_リスクスコア: 平均={df['FP_リスクスコア'].mean():.2f}, 最大={df['FP_リスクスコア'].max():.1f}")
+    print(f"    FN_リスクスコア: 平均={df['FN_リスクスコア'].mean():.2f}, 最大={df['FN_リスクスコア'].max():.1f}")
+    print(f"    投資傾向スコア: 平均={df['投資傾向スコア'].mean():.2f}, 範囲=[{df['投資傾向スコア'].min():.1f}, {df['投資傾向スコア'].max():.1f}]")
+    print(f"    リスクプロファイル分布: {dict(df['リスクプロファイル'].value_counts().sort_index())}")
+    print(f"    🎯 FP削減特化特徴量:")
+    print(f"    非取引リスクスコア: 平均={df['非取引リスクスコア'].mean():.2f}, 範囲=[{df['非取引リスクスコア'].min():.1f}, {df['非取引リスクスコア'].max():.1f}]")
+    print(f"    非投資確率推定: 平均={df['非投資確率推定'].mean():.3f}, 範囲=[{df['非投資確率推定'].min():.3f}, {df['非投資確率推定'].max():.3f}]")
+    print(f"    投資抑制因子: 平均={df['投資抑制因子'].mean():.2f}, 最大={df['投資抑制因子'].max():.0f}")
+    print(f"    🚀 超強力FP削減特徴量:")
+    print(f"    高額非投資典型度: 平均={df['高額非投資典型度'].mean():.3f}, 最大={df['高額非投資典型度'].max():.1f}")
+    print(f"    非投資確定スコア: 平均={df['非投資確定スコア'].mean():.2f}, 最大={df['非投資確定スコア'].max():.1f}")
+    print(f"    投資回避確率: 平均={df['投資回避確率'].mean():.3f}, 範囲=[{df['投資回避確率'].min():.3f}, {df['投資回避確率'].max():.3f}]")
+    print(f"    予測禁止フラグ: {df['予測禁止フラグ'].sum()}件 ({df['予測禁止フラグ'].sum()/len(df)*100:.1f}%)")
     
     return df
 
@@ -237,72 +534,459 @@ def create_time_series_splits(data, period, test_size=0.2):
 # 5. モデル学習・評価関数
 # =============================================================================
 
+def train_and_evaluate_two_stage_model(X_train, y_train, X_val, y_val, model_name="LightGBM"):
+    """2段階モデルの学習と評価"""
+    
+    print(f"    🚀 2段階モデル学習開始...")
+    
+    # ===== 第1段階: 通常のモデル学習 =====
+    print(f"    📊 第1段階: 通常モデル学習中...")
+    stage1_model, _, stage1_metrics = train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name)
+    
+    if stage1_model is None:
+        return None, 0, {}
+    
+    # 第1段階の予測結果を取得
+    stage1_pred_proba = stage1_model.predict_proba(X_val)[:, 1]
+    stage1_threshold = stage1_metrics['threshold']
+    stage1_pred = (stage1_pred_proba >= stage1_threshold).astype(int)
+    
+    print(f"    第1段階結果: Precision={stage1_metrics['precision']:.4f}, Recall={stage1_metrics['recall']:.4f}")
+    print(f"    第1段階で1と予測: {sum(stage1_pred)}件")
+    
+    # ===== 第2段階: 第1段階で1と予測されたもののみで学習 =====
+    print(f"    📊 第2段階: 精密化モデル学習中...")
+    
+    # 第1段階で1と予測されたサンプルのインデックス
+    stage1_positive_mask_train = (stage1_model.predict_proba(X_train)[:, 1] >= stage1_threshold)
+    stage1_positive_mask_val = stage1_pred == 1
+    
+    if sum(stage1_positive_mask_train) < 100 or sum(stage1_positive_mask_val) < 10:
+        print(f"    ⚠️ 第1段階の正例が少なすぎます。通常モデルを返します。")
+        return stage1_model, roc_auc_score(y_val, stage1_pred_proba), stage1_metrics
+    
+    # 第2段階の学習データ（第1段階で1と予測されたもののみ）
+    X_train_stage2 = X_train[stage1_positive_mask_train]
+    y_train_stage2 = y_train[stage1_positive_mask_train]
+    X_val_stage2 = X_val[stage1_positive_mask_val]
+    y_val_stage2 = y_val[stage1_positive_mask_val]
+    
+    print(f"    第2段階学習データ: {len(X_train_stage2)}件 (正例: {sum(y_train_stage2)}件)")
+    print(f"    第2段階検証データ: {len(X_val_stage2)}件 (正例: {sum(y_val_stage2)}件)")
+    
+    # 第2段階モデルの学習（特別な設定で）
+    print(f"    第2段階のクラス分布: 0={sum(y_train_stage2==0)}件, 1={sum(y_train_stage2==1)}件")
+    stage2_positive_ratio = sum(y_train_stage2 == 1) / len(y_train_stage2) if len(y_train_stage2) > 0 else 0
+    print(f"    第2段階の正例率: {stage2_positive_ratio:.3f}")
+    
+    stage2_model, _, stage2_metrics = train_and_evaluate_model_stage2(
+        X_train_stage2, y_train_stage2, X_val_stage2, y_val_stage2, 
+        f"{model_name}_Stage2"
+    )
+    
+    if stage2_model is None:
+        print(f"    ⚠️ 第2段階学習に失敗。通常モデルを返します。")
+        return stage1_model, roc_auc_score(y_val, stage1_pred_proba), stage1_metrics
+    
+    # ===== 2段階予測の統合 =====
+    print(f"    🔄 2段階予測の統合中...")
+    
+    # 全検証データに対する最終予測
+    final_pred_proba = np.zeros(len(y_val))
+    final_pred = np.zeros(len(y_val), dtype=int)
+    
+    # 第1段階で0と予測されたものは0のまま
+    stage1_negative_mask = stage1_pred == 0
+    final_pred_proba[stage1_negative_mask] = stage1_pred_proba[stage1_negative_mask]
+    final_pred[stage1_negative_mask] = 0
+    
+    # 第1段階で1と予測されたもの → 第2段階で再評価
+    if sum(stage1_positive_mask_val) > 0:
+        stage2_pred_proba = stage2_model.predict_proba(X_val_stage2)[:, 1]
+        stage2_threshold = stage2_metrics['threshold']
+        
+        # 第2段階の確率を第1段階の確率と組み合わせ（より保守的に）
+        combined_proba = stage1_pred_proba[stage1_positive_mask_val] * stage2_pred_proba * 0.8
+        final_pred_proba[stage1_positive_mask_val] = combined_proba
+        final_pred[stage1_positive_mask_val] = (combined_proba >= stage2_threshold).astype(int)
+    
+    # 最終評価
+    final_auc = roc_auc_score(y_val, final_pred_proba)
+    final_cm = confusion_matrix(y_val, final_pred)
+    tn, fp, fn, tp = final_cm.ravel()
+    
+    final_accuracy = (tp + tn) / (tp + tn + fp + fn)
+    final_precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+    final_recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+    final_f1 = 2 * (final_precision * final_recall) / (final_precision + final_recall) if (final_precision + final_recall) > 0 else 0
+    
+    print(f"    🎯 2段階最終結果:")
+    print(f"    ┌─────────────┬─────────────┐")
+    print(f"    │  予測\\実際   │     0      │     1      │")
+    print(f"    ├─────────────┼─────────────┤")
+    print(f"    │     0       │   {tn:8d} │   {fn:8d} │")
+    print(f"    │     1       │   {fp:8d} │   {tp:8d} │")
+    print(f"    └─────────────┴─────────────┘")
+    print(f"    Accuracy:  {final_accuracy:.4f}")
+    print(f"    Precision: {final_precision:.4f} (改善: {final_precision - stage1_metrics['precision']:+.4f})")
+    print(f"    Recall:    {final_recall:.4f} (変化: {final_recall - stage1_metrics['recall']:+.4f})")
+    print(f"    F1-Score:  {final_f1:.4f} (改善: {final_f1 - stage1_metrics['f1_score']:+.4f})")
+    print(f"    AUC:       {final_auc:.4f}")
+    
+    # 2段階モデルを返す（予測用）
+    two_stage_model = {
+        'stage1_model': stage1_model,
+        'stage2_model': stage2_model,
+        'stage1_threshold': stage1_threshold,
+        'stage2_threshold': stage2_threshold,
+        'model_type': '2stage'
+    }
+    
+    final_metrics = {
+        'accuracy': final_accuracy,
+        'precision': final_precision,
+        'recall': final_recall,
+        'f1_score': final_f1,
+        'threshold': stage2_threshold,
+        'confusion_matrix': final_cm,
+        'feature_importance': stage1_metrics.get('feature_importance'),
+        'stage1_metrics': stage1_metrics,
+        'stage2_metrics': stage2_metrics
+    }
+    
+    return two_stage_model, final_auc, final_metrics
+
+def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="LightGBM"):
+    """第2段階専用のモデル学習関数（より柔軟な閾値設定）"""
+    
+    # クラス分布の確認
+    print(f"    🔧 第2段階専用学習開始...")
+    print(f"    元のデータ分布: 0={sum(y_train==0)}件, 1={sum(y_train==1)}件")
+    
+    # 第2段階では、より積極的にSMOTEを適用
+    positive_ratio = sum(y_train == 1) / len(y_train) if len(y_train) > 0 else 0
+    print(f"    第2段階正例率: {positive_ratio:.3f}")
+    
+    # 第2段階専用のSMOTE設定（より積極的）
+    if positive_ratio < 0.3:
+        sampling_strategy = 0.4  # より積極的にバランス
+    elif positive_ratio < 0.4:
+        sampling_strategy = 0.5
+    else:
+        sampling_strategy = None
+    
+    # データクリーニング（簡略版）
+    X_train_clean = X_train.copy()
+    X_val_clean = X_val.copy()
+    
+    # NaN/Inf処理
+    numeric_columns = X_train_clean.select_dtypes(include=[np.number]).columns
+    for col in numeric_columns:
+        X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+        X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+    
+    categorical_columns = X_train_clean.select_dtypes(include=['object', 'category']).columns
+    for col in categorical_columns:
+        X_train_clean[col] = X_train_clean[col].fillna(-1)
+        X_val_clean[col] = X_val_clean[col].fillna(-1)
+    
+    # SMOTE適用
+    if sampling_strategy is not None:
+        print(f"    第2段階SMOTE比率: {sampling_strategy}")
+        smote = SMOTE(sampling_strategy=sampling_strategy, random_state=42)
+        X_train_balanced, y_train_balanced = smote.fit_resample(X_train_clean, y_train)
+        print(f"    SMOTE適用後: 0={sum(y_train_balanced==0)}件, 1={sum(y_train_balanced==1)}件")
+    else:
+        print(f"    第2段階SMOTE適用なし")
+        X_train_balanced, y_train_balanced = X_train_clean, y_train
+    
+    # モデル作成（第2段階用設定）
+    base_model_name = model_name.replace("_Stage2", "")
+    use_class_weight = sampling_strategy is None
+    
+    if base_model_name == "LightGBM":
+        model = lgb.LGBMClassifier(
+            objective='binary',
+            metric='binary_logloss',
+            class_weight='balanced' if use_class_weight else None,
+            num_leaves=15,  # 第2段階では小さなモデル
+            learning_rate=0.1,  # 少し高めの学習率
+            n_estimators=100,  # 少なめ
+            verbose=-1,
+            random_state=42
+        )
+    else:
+        # 他のモデルもLightGBMと同じ設定
+        model = lgb.LGBMClassifier(
+            objective='binary',
+            metric='binary_logloss',
+            class_weight='balanced' if use_class_weight else None,
+            num_leaves=15,
+            learning_rate=0.1,
+            n_estimators=100,
+            verbose=-1,
+            random_state=42
+        )
+    
+    # モデル学習
+    model.fit(X_train_balanced, y_train_balanced)
+    
+    # 予測
+    y_val_pred_proba = model.predict_proba(X_val_clean)[:, 1]
+    
+    print(f"    第2段階予測確率統計: 平均={y_val_pred_proba.mean():.4f}, 範囲=[{y_val_pred_proba.min():.4f}, {y_val_pred_proba.max():.4f}]")
+    
+    # 第2段階専用の閾値選択（より柔軟）
+    thresholds = [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
+    best_f1 = 0
+    best_threshold = 0.3  # デフォルト閾値を下げる
+    best_metrics = {}
+    best_cm = None
+    
+    print(f"    第2段階閾値探索:")
+    for threshold in thresholds:
+        y_val_pred = (y_val_pred_proba >= threshold).astype(int)
+        
+        if sum(y_val_pred) == 0:  # 全て0予測の場合をスキップ
+            continue
+            
+        cm_temp = confusion_matrix(y_val, y_val_pred)
+        tn, fp, fn, tp = cm_temp.ravel()
+        
+        precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+        recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+        
+        print(f"    {threshold:4.2f} | P:{precision:5.3f} R:{recall:5.3f} F1:{f1_score:5.3f} 予測1:{sum(y_val_pred)}件")
+        
+        # 第2段階では、より柔軟な基準（Recallも重視）
+        if f1_score > best_f1 and precision >= 0.2 and recall >= 0.1:
+            best_f1 = f1_score
+            best_threshold = threshold
+            best_metrics = {
+                'threshold': threshold,
+                'precision': precision,
+                'recall': recall,
+                'f1_score': f1_score
+            }
+            best_cm = cm_temp
+    
+    # 最適閾値が見つからない場合のフォールバック
+    if best_f1 == 0:
+        print(f"    ⚠️ 適切な閾値が見つかりません。デフォルト閾値0.3を使用")
+        best_threshold = 0.3
+        y_val_pred = (y_val_pred_proba >= best_threshold).astype(int)
+        cm = confusion_matrix(y_val, y_val_pred)
+        tn, fp, fn, tp = cm.ravel()
+        
+        precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+        recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+        f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+        
+        best_metrics = {
+            'threshold': best_threshold,
+            'precision': precision,
+            'recall': recall,
+            'f1_score': f1_score
+        }
+        best_cm = cm
+    
+    # 最終結果
+    val_auc = roc_auc_score(y_val, y_val_pred_proba)
+    tn, fp, fn, tp = best_cm.ravel()
+    accuracy = (tp + tn) / (tp + tn + fp + fn)
+    
+    print(f"    第2段階最終結果: 閾値={best_threshold:.2f}, Precision={best_metrics['precision']:.4f}, Recall={best_metrics['recall']:.4f}")
+    
+    return model, val_auc, {
+        'accuracy': accuracy,
+        'precision': best_metrics['precision'],
+        'recall': best_metrics['recall'],
+        'f1_score': best_metrics['f1_score'],
+        'threshold': best_threshold,
+        'confusion_matrix': best_cm,
+        'feature_importance': None
+    }
+
 def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGBM"):
-    """クラス不均衡対策付きモデルの学習と評価"""
+    """クラス不均衡対策付きモデルの学習と評価（単一段階）"""
     
     # クラス分布の確認
     print(f"    元のデータ分布: 0={sum(y_train==0)}件, 1={sum(y_train==1)}件")
     
-    # SMOTEでオーバーサンプリング（比率を動的に調整）
+    # SMOTE適用前にNaN値と無限値を処理
+    print(f"    🔧 SMOTE適用前のデータクリーニング中...")
+    
+    # X_trainとX_valをコピーして処理
+    X_train_clean = X_train.copy()
+    X_val_clean = X_val.copy()
+    
+    # NaN値の確認と処理
+    nan_counts_train = X_train_clean.isnull().sum()
+    inf_counts_train = np.isinf(X_train_clean.select_dtypes(include=[np.number])).sum()
+    
+    if nan_counts_train.sum() > 0:
+        print(f"    ⚠️ 学習データのNaN値: {nan_counts_train.sum()}個")
+        for col in nan_counts_train[nan_counts_train > 0].index:
+            print(f"       {col}: {nan_counts_train[col]}個")
+    
+    if inf_counts_train.sum() > 0:
+        print(f"    ⚠️ 学習データの無限値: {inf_counts_train.sum()}個")
+        for col in inf_counts_train[inf_counts_train > 0].index:
+            print(f"       {col}: {inf_counts_train[col]}個")
+    
+    # 数値列のNaN値と無限値を適切に補完
+    numeric_columns = X_train_clean.select_dtypes(include=[np.number]).columns
+    
+    for col in numeric_columns:
+        # 無限値をNaNに変換
+        X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], np.nan)
+        X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], np.nan)
+        
+        # ラグ特徴量とその他の特徴量で異なる補完方法を適用
+        if 'ヶ月前' in col:
+            # ラグ特徴量は0で補完（新規顧客・初期データの意味）
+            fill_value = 0
+            print(f"       {col}: 新規顧客のため0で補完")
+        elif '変化率' in col:
+            # 変化率は0で補完（変化なしの意味）
+            fill_value = 0
+            print(f"       {col}: 変化なしとして0で補完")
+        elif '移動' in col:
+            # 移動統計は現在値で補完
+            current_col = col.replace('_移動平均_3ヶ月', '').replace('_移動平均_6ヶ月', '')
+            current_col = current_col.replace('_移動標準偏差_3ヶ月', '').replace('_移動最大値_3ヶ月', '').replace('_移動最小値_3ヶ月', '')
+            if current_col in ['取得価額', '時価価額']:
+                current_col += '_処理済み'
+            
+            if current_col in X_train_clean.columns:
+                # 対応する現在値の中央値で補完
+                fill_value = X_train_clean[current_col].median()
+                if pd.isna(fill_value):
+                    fill_value = 0
+            else:
+                fill_value = 0
+        elif '投資活動' in col:
+            # 投資活動レベルは0で補完（活動なしの意味）
+            fill_value = 0
+        else:
+            # その他は中央値で補完
+            fill_value = X_train_clean[col].median()
+            if pd.isna(fill_value):
+                fill_value = 0
+        
+        X_train_clean[col] = X_train_clean[col].fillna(fill_value)
+        X_val_clean[col] = X_val_clean[col].fillna(fill_value)
+    
+    # カテゴリ列のNaN値を-1で補完
+    categorical_columns = X_train_clean.select_dtypes(include=['object', 'category']).columns
+    for col in categorical_columns:
+        X_train_clean[col] = X_train_clean[col].fillna(-1)
+        X_val_clean[col] = X_val_clean[col].fillna(-1)
+    
+    # データクリーニング後の確認
+    final_nan_count = X_train_clean.isnull().sum().sum()
+    final_inf_count = np.isinf(X_train_clean.select_dtypes(include=[np.number])).sum().sum()
+    
+    print(f"    ✅ クリーニング後: NaN={final_nan_count}個, Inf={final_inf_count}個")
+    
+    if final_nan_count > 0 or final_inf_count > 0:
+        print(f"    ❌ まだNaNまたは無限値が残っています。手動処理が必要です。")
+        return None, 0, {}
+    
+    # SMOTEでオーバーサンプリング（FP削減のため更に控えめに調整）
     # 少数クラスの割合を確認して適切な比率を設定
     minority_ratio = sum(y_train == 1) / sum(y_train == 0)
     print(f"    少数クラス比率: {minority_ratio:.3f}")
     
-    if minority_ratio < 0.3:
-        # 少数クラスが30%未満の場合、40%まで増加（控えめに）
-        sampling_strategy = 0.4
-    elif minority_ratio < 0.4:
-        # 少数クラスが40%未満の場合、50%まで増加（控えめに）
-        sampling_strategy = 0.5
+    # FP削減のため、極めて控えめなSMOTE設定（実験的）
+    if minority_ratio < 0.10:
+        # 非常に少ない場合のみ、最小限の増加
+        sampling_strategy = 0.12
+    elif minority_ratio < 0.20:
+        # 20%未満の場合、わずかに増加
+        sampling_strategy = 0.20
+    elif minority_ratio < 0.25:
+        # 25%未満の場合、現状維持程度
+        sampling_strategy = 0.25
     else:
-        # 少数クラスが40%以上の場合、60%まで増加（控えめに）
-        sampling_strategy = 0.6
+        # 25%以上の場合、SMOTEを一切適用しない
+        sampling_strategy = None
     
-    print(f"    SMOTE比率設定: {sampling_strategy}")
-    smote = SMOTE(sampling_strategy=sampling_strategy, random_state=42)
-    X_train_balanced, y_train_balanced = smote.fit_resample(X_train, y_train)
+    if sampling_strategy is not None:
+        print(f"    SMOTE比率設定: {sampling_strategy}")
+        smote = SMOTE(sampling_strategy=sampling_strategy, random_state=42)
+        X_train_balanced, y_train_balanced = smote.fit_resample(X_train_clean, y_train)
+        print(f"    SMOTE適用後: 0={sum(y_train_balanced==0)}件, 1={sum(y_train_balanced==1)}件")
+    else:
+        print(f"    SMOTE適用なし: データ比率が適度なため、元データを使用")
+        X_train_balanced, y_train_balanced = X_train_clean, y_train
+        print(f"    元データ: 0={sum(y_train_balanced==0)}件, 1={sum(y_train_balanced==1)}件")
     
-    print(f"    SMOTE適用後: 0={sum(y_train_balanced==0)}件, 1={sum(y_train_balanced==1)}件")
+    # SMOTEを適用しない場合はclass_weightでバランス調整
+    use_class_weight = sampling_strategy is None
     
-    if model_name == "LightGBM":
+    # モデル名から基本的なモデルタイプを抽出（2段階対応）
+    base_model_name = model_name.replace("_Stage2", "")
+    
+    if base_model_name == "LightGBM":
         model = lgb.LGBMClassifier(
             objective='binary',
             metric='binary_logloss',
-            # class_weight='balanced',  # クラス重みを無効化（SMOTEで十分）
-            num_leaves=63,  # 葉の数を増加（表現力向上）
-            learning_rate=0.1,  # 学習率を増加（学習速度向上）
-            n_estimators=200,  # 木の数を増加（精度向上）
+            class_weight='balanced' if use_class_weight else None,
+            num_leaves=31,  # 控えめに設定（過学習防止）
+            learning_rate=0.05,  # 学習率を下げる（安定化）
+            n_estimators=150,  # 適度な値
             verbose=-1,
             random_state=42
         )
-    elif model_name == "RandomForest":
+    elif base_model_name == "RandomForest":
         model = RandomForestClassifier(
             n_estimators=100,
-            max_depth=10,
-            # class_weight='balanced',  # クラス重みを無効化（SMOTEで十分）
+            max_depth=8,  # 深度を制限（過学習防止）
+            class_weight='balanced' if use_class_weight else None,
             random_state=42
         )
-    elif model_name == "LogisticRegression":
+    elif base_model_name == "LogisticRegression":
         model = LogisticRegression(
-            # class_weight='balanced',  # クラス重みを無効化（SMOTEで十分）
+            class_weight='balanced' if use_class_weight else None,
             random_state=42,
             max_iter=1000
         )
-    elif model_name == "XGBoost":
+    elif base_model_name == "XGBoost":
+        # XGBoostの場合、scale_pos_weightを動的に計算
+        if use_class_weight:
+            scale_pos_weight = sum(y_train_balanced == 0) / sum(y_train_balanced == 1)
+        else:
+            scale_pos_weight = 1.0
+            
         model = xgb.XGBClassifier(
             objective='binary:logistic',
             learning_rate=0.05,
             max_depth=6,
             n_estimators=100,
-            # scale_pos_weight=4.0,  # 少数クラスの重みを無効化（SMOTEで十分）
+            scale_pos_weight=scale_pos_weight,
+            random_state=42
+        )
+    else:
+        # 未知のモデル名の場合はデフォルトでLightGBMを使用
+        print(f"    ⚠️ 未知のモデル名: {model_name}。LightGBMを使用します。")
+        model = lgb.LGBMClassifier(
+            objective='binary',
+            metric='binary_logloss',
+            class_weight='balanced' if use_class_weight else None,
+            num_leaves=31,
+            learning_rate=0.05,
+            n_estimators=150,
+            verbose=-1,
             random_state=42
         )
     
     # バランスされたデータでモデル学習
     model.fit(X_train_balanced, y_train_balanced)
     
-    # 検証データでの予測
-    y_val_pred_proba = model.predict_proba(X_val)[:, 1]
+    # 検証データでの予測（クリーニング済みデータを使用）
+    y_val_pred_proba = model.predict_proba(X_val_clean)[:, 1]
     
     # 予測確率の分布を確認
     print(f"    📊 予測確率の統計:")
@@ -349,9 +1033,9 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
         # 閾値ごとの結果を表示
         print(f"    {threshold:4.2f} | {precision:9.4f} | {recall:6.4f} | {f1_score:8.4f}")
         
-        # より実用的な基準で閾値を選択
-        # F1-Scoreを重視しつつ、最低限のRecallを保証
-        if f1_score > best_f1 and recall >= 0.05:  # 最低限Recall 5%以上
+        # 極めて高Precision重視の閾値選択基準（FP削減最優先）
+        if precision >= 0.50 and recall >= 0.05 and f1_score > best_f1:
+            # 超高Precision優先（FP大幅削減）
             best_f1 = f1_score
             best_threshold = threshold
             best_metrics = {
@@ -361,7 +1045,29 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
                 'f1_score': f1_score
             }
             best_cm = cm_temp
-        elif f1_score > best_f1 and precision >= 0.2:  # 最低限Precision 20%以上
+        elif precision >= 0.40 and recall >= 0.10 and f1_score > best_f1:
+            # 高Precision優先（FP削減重視）
+            best_f1 = f1_score
+            best_threshold = threshold
+            best_metrics = {
+                'threshold': threshold,
+                'precision': precision,
+                'recall': recall,
+                'f1_score': f1_score
+            }
+            best_cm = cm_temp
+        elif precision >= 0.30 and recall >= 0.15 and f1_score > best_f1:
+            # 中程度Precision + 最低Recall
+            best_f1 = f1_score
+            best_threshold = threshold
+            best_metrics = {
+                'threshold': threshold,
+                'precision': precision,
+                'recall': recall,
+                'f1_score': f1_score
+            }
+            best_cm = cm_temp
+        elif f1_score > best_f1 and recall >= 0.05:  # 最終フォールバック
             best_f1 = f1_score
             best_threshold = threshold
             best_metrics = {
@@ -400,10 +1106,14 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
     print(f"    F1-Score:  {best_metrics['f1_score']:.4f}")
     
     # 閾値選択の理由を表示
-    if best_metrics['recall'] >= 0.05:
-        print(f"    ✅ 選択理由: Recall({best_metrics['recall']:.2f}) >= 0.05 の最高F1-Score")
-    elif best_metrics['precision'] >= 0.2:
-        print(f"    ⚠️  選択理由: Precision({best_metrics['precision']:.2f}) >= 0.2 の最高F1-Score")
+    if best_metrics['precision'] >= 0.50 and best_metrics['recall'] >= 0.05:
+        print(f"    🏆 選択理由: 超高Precision({best_metrics['precision']:.2f}) - FP大幅削減")
+    elif best_metrics['precision'] >= 0.40 and best_metrics['recall'] >= 0.10:
+        print(f"    🎯 選択理由: 高Precision({best_metrics['precision']:.2f})重視 - FP削減優先")
+    elif best_metrics['precision'] >= 0.30 and best_metrics['recall'] >= 0.15:
+        print(f"    ⚖️  選択理由: 中Precision({best_metrics['precision']:.2f}) + 最低Recall({best_metrics['recall']:.2f})")
+    elif best_metrics['recall'] >= 0.05:
+        print(f"    📈 選択理由: Recall({best_metrics['recall']:.2f}) >= 0.05 の最高F1-Score (フォールバック)")
     else:
         print(f"    ❌ 選択理由: 最高F1-Score（実用性が低い可能性）")
     
@@ -513,12 +1223,49 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
 
 print("\n🔄 各予測期間での学習・検証開始...")
 
-# 特徴量定義（簡素化版）
+# 特徴量定義（顧客経験・状態特徴量対応版）
 feature_columns = [
     '住所コード', '投資方針', 'year', 'month',
     '損益率', '投資有無',
     '損益率_カテゴリ',
-    '年末フラグ', '損失フラグ'
+    '年末フラグ', '損失フラグ',
+    '取得価額_対数調整', '時価価額_処理済み',
+    # ラグ特徴量
+    '取得価額_1ヶ月前', '時価価額_1ヶ月前', '損益率_1ヶ月前',
+    '取得価額_2ヶ月前', '時価価額_2ヶ月前', '損益率_2ヶ月前',
+    # 変化率特徴量
+    '取得価額_変化率_1ヶ月', '時価価額_変化率_1ヶ月', '損益率_変化率_1ヶ月',
+    # 移動平均特徴量
+    '取得価額_移動平均_3ヶ月', '時価価額_移動平均_3ヶ月', '損益率_移動平均_3ヶ月',
+    '取得価額_移動平均_6ヶ月', '時価価額_移動平均_6ヶ月', '損益率_移動平均_6ヶ月',
+    # 移動標準偏差（ボラティリティ）
+    '取得価額_移動標準偏差_3ヶ月', '時価価額_移動標準偏差_3ヶ月', '損益率_移動標準偏差_3ヶ月',
+    # 移動最大値・最小値
+    '取得価額_移動最大値_3ヶ月', '取得価額_移動最小値_3ヶ月',
+    '損益率_移動最大値_3ヶ月', '損益率_移動最小値_3ヶ月',
+    # 投資活動レベル
+    '投資活動_3ヶ月', '投資活動_6ヶ月',
+    # トレンド特徴量
+    '取得価額_トレンド', '時価価額_トレンド', '損益率_トレンド',
+    # 顧客経験特徴量
+    '取引月数', '初回取引からの経過月数', '総取引回数',
+    '前回からの経過月数', '無活動期間_カテゴリ', '長期無活動フラグ',
+    '投資経験レベル', '累積平均損益率', '損益率_履歴標準偏差',
+    # 特徴量交互作用
+    '住所×投資方針', '経験×パフォーマンス', '経験×最近パフォーマンス',
+    '無活動×投資規模', '年末×経験',
+    # 顧客セグメント
+    '高パフォーマンス経験者', '復帰顧客フラグ', '安定顧客フラグ',
+    # 金額・パフォーマンス閾値特徴量（改良版）
+    '投資金額_レベル', '損益率_レベル',
+    'FP_リスクスコア', 'FN_リスクスコア',
+    '投資傾向スコア', '市場適応スコア', 'リスクプロファイル',
+    # FP削減特化特徴量
+    '非取引リスクスコア', '非投資確率推定', '投資抑制因子',
+    # 超強力FP削減特徴量
+    '高額非投資典型度', '非投資確定スコア', '投資回避確率', '予測禁止フラグ',
+    # 従来の単純フラグ（比較用）
+    '高額投資フラグ', '高損益率フラグ', '高額×高損益'
 ]
 
 # 各期間の結果を保存
@@ -561,26 +1308,27 @@ for period in range(1, 7):
     print(f"    スケーリング前の統計: 平均={X_train.mean().mean():.4f}, 標準偏差={X_train.std().mean():.4f}")
     print(f"    スケーリング後の統計: 平均={X_train_scaled_df.mean().mean():.4f}, 標準偏差={X_train_scaled_df.std().mean():.4f}")
     
-    # LightGBMは生データ、他のモデルはスケーリング後のデータを使用
+    # LightGBMは生データ、他のモデルも生データで試行（特徴量の意味を保持）
     X_train_lightgbm = X_train
     X_val_lightgbm = X_val
-    X_train_others = X_train_scaled_df
-    X_val_others = X_val_scaled_df
+    # RandomForestも生データで試行（新特徴量の効果を確認）
+    X_train_others = X_train  # X_train_scaled_df から変更
+    X_val_others = X_val      # X_val_scaled_df から変更
     
     # 各モデルで学習・評価
     period_model_results = {}
     
     for model_name in models_to_train:
         try:
-            print(f"\n    === {model_name} ===")
+            print(f"\n    === {model_name} (2段階モデル) ===")
             
             # LightGBMは生データ、他のモデルはスケーリング後のデータを使用
             if model_name == "LightGBM":
-                model, val_auc, metrics = train_and_evaluate_model(X_train_lightgbm, y_train, X_val_lightgbm, y_val, model_name)
+                model, val_auc, metrics = train_and_evaluate_two_stage_model(X_train_lightgbm, y_train, X_val_lightgbm, y_val, model_name)
             else:
-                model, val_auc, metrics = train_and_evaluate_model(X_train_others, y_train, X_val_others, y_val, model_name)
+                model, val_auc, metrics = train_and_evaluate_two_stage_model(X_train_others, y_train, X_val_others, y_val, model_name)
             
-            print(f"    {model_name}: AUC {val_auc:.4f}")
+            print(f"    {model_name}: 最終AUC {val_auc:.4f}")
             
             period_model_results[model_name] = {
                 'model': model,
@@ -658,8 +1406,30 @@ for period in range(1, 7):
         print(f"    特徴量の形状: {X_test.shape}")
         print(f"    特徴量の列名: {list(X_test.columns)}")
         
-        # 予測確率
-        test_pred_proba = model.predict_proba(X_test)[:, 1]
+        # 予測確率（2段階モデル対応）
+        if isinstance(model, dict) and model.get('model_type') == '2stage':
+            # 2段階モデルの予測
+            stage1_pred_proba = model['stage1_model'].predict_proba(X_test)[:, 1]
+            stage1_pred = (stage1_pred_proba >= model['stage1_threshold']).astype(int)
+            
+            test_pred_proba = np.zeros(len(X_test))
+            
+            # 第1段階で0と予測されたものは0のまま
+            stage1_negative_mask = stage1_pred == 0
+            test_pred_proba[stage1_negative_mask] = stage1_pred_proba[stage1_negative_mask]
+            
+            # 第1段階で1と予測されたもの → 第2段階で再評価
+            stage1_positive_mask = stage1_pred == 1
+            if sum(stage1_positive_mask) > 0:
+                X_test_stage2 = X_test[stage1_positive_mask]
+                stage2_pred_proba = model['stage2_model'].predict_proba(X_test_stage2)[:, 1]
+                
+                # 第2段階の確率を第1段階の確率と組み合わせ
+                combined_proba = stage1_pred_proba[stage1_positive_mask] * stage2_pred_proba * 0.8
+                test_pred_proba[stage1_positive_mask] = combined_proba
+        else:
+            # 通常の単一段階モデル
+            test_pred_proba = model.predict_proba(X_test)[:, 1]
         
         print(f"    予測確率の統計: 平均={test_pred_proba.mean():.4f}, 標準偏差={test_pred_proba.std():.4f}")
         print(f"    予測確率の範囲: 最小={test_pred_proba.min():.4f}, 最大={test_pred_proba.max():.4f}")
