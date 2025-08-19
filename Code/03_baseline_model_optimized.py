@@ -37,12 +37,14 @@ import gc
 from sklearn.model_selection import train_test_split
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import roc_auc_score, classification_report, confusion_matrix
+from sklearn.metrics import roc_auc_score, classification_report, confusion_matrix, accuracy_score, precision_score, recall_score, f1_score
 import lightgbm as lgb
 import xgboost as xgb
 
 # クラス不均衡対策ライブラリ
 from imblearn.over_sampling import SMOTE
+from imblearn.under_sampling import RandomUnderSampler
+from imblearn.combine import SMOTEENN  # SMOTEとアンダーサンプリングの組み合わせ
 
 # 日本語表示設定
 try:
@@ -767,9 +769,8 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
     positive_ratio = sum(y_train == 1) / len(y_train) if len(y_train) > 0 else 0
     print(f"    第2段階正例率: {positive_ratio:.3f} (候補内での実際の投資率)")
     
-    # 第2段階ではSMOTEを使わない（自然な分布を重視）
-    print(f"    第2段階: SMOTE適用せず、自然な分布で学習（False Positive削減重視）")
-    sampling_strategy = None  # SMOTEを使わない
+    # 🎯 第2段階: アンダーサンプリングで高品質データに絞る
+    print(f"    第2段階: アンダーサンプリングで高品質データに絞る（False Positive削減重視）")
     
     # データクリーニング（第2段階専用・徹底版）
     X_train_clean = X_train.copy()
@@ -859,19 +860,32 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
     
     print(f"    ✅ 第2段階データ準備完了: 全て数値型に変換済み")
     
-    # SMOTE適用
-    if sampling_strategy is not None:
-        print(f"    第2段階SMOTE比率: {sampling_strategy}")
-        smote = SMOTE(sampling_strategy=sampling_strategy, random_state=42)
-        X_train_balanced, y_train_balanced = smote.fit_resample(X_train_clean, y_train)
-        print(f"    SMOTE適用後: 0={sum(y_train_balanced==0)}件, 1={sum(y_train_balanced==1)}件")
+    # 🎯 第2段階アンダーサンプリング適用
+    if positive_ratio < 0.4:  # 第2段階でも不均衡が残っている場合
+        undersampler_ratio = min(0.6, positive_ratio * 2.5)  # 正例の2.5倍まで
+        print(f"    📉 第2段階アンダーサンプリング: 負例を{undersampler_ratio:.1f}倍に削減")
+        
+        undersampler = RandomUnderSampler(
+            sampling_strategy=undersampler_ratio,
+            random_state=42
+        )
+        X_train_balanced, y_train_balanced = undersampler.fit_resample(X_train_clean, y_train)
+        print(f"    第2段階サンプリング後: 0={sum(y_train_balanced == 0)}件, 1={sum(y_train_balanced == 1)}件")
+        
+        final_ratio = sum(y_train_balanced == 1) / sum(y_train_balanced == 0)
+        print(f"    第2段階最終比率: {final_ratio:.3f}")
     else:
-        print(f"    第2段階SMOTE適用なし")
-        X_train_balanced, y_train_balanced = X_train_clean, y_train
+        print(f"    📊 第2段階: バランス良好のため軽微な削減のみ")
+        undersampler = RandomUnderSampler(
+            sampling_strategy=0.9,  # 軽微な削減
+            random_state=42
+        )
+        X_train_balanced, y_train_balanced = undersampler.fit_resample(X_train_clean, y_train)
+        print(f"    第2段階軽微削減後: 0={sum(y_train_balanced == 0)}件, 1={sum(y_train_balanced == 1)}件")
     
     # 第2段階専用のモデル設定（False Positive削減重視）
     base_model_name = model_name.replace("_Stage2", "")
-    use_class_weight = sampling_strategy is None
+    use_class_weight = True  # 第2段階は常にclass_weightを使用
     
     if base_model_name == "LightGBM":
         # 第2段階は保守的なモデル（False Positive削減重視）
@@ -1176,6 +1190,479 @@ def train_and_evaluate_model_stage2(X_train, y_train, X_val, y_val, model_name="
         'probability_separation': prob_separation
     }
 
+def analyze_asset_segments(X_train, y_train):
+    """🔍 資産別セグメントの投資パターン分析"""
+    
+    print(f"\n    🔍 資産別セグメント分析開始...")
+    
+    # 時価価額を基準とした資産分析
+    asset_column = '時価価額_処理済み'
+    if asset_column not in X_train.columns:
+        asset_column = '時価価額'
+    
+    if asset_column not in X_train.columns:
+        print(f"    ⚠️ 資産列が見つかりません: {list(X_train.columns)}")
+        return None
+    
+    assets = X_train[asset_column].values
+    
+    # 資産分布の基本統計
+    print(f"    📊 資産分布の基本統計:")
+    print(f"    平均: {assets.mean():.2f}, 中央値: {np.median(assets):.2f}")
+    print(f"    標準偏差: {assets.std():.2f}")
+    print(f"    範囲: [{assets.min():.2f}, {assets.max():.2f}]")
+    
+    # パーセンタイル分析
+    percentiles = [10, 25, 33, 50, 67, 75, 90, 95]
+    print(f"    📈 パーセンタイル分析:")
+    for p in percentiles:
+        value = np.percentile(assets, p)
+        print(f"    {p:2d}%ile: {value:8.2f}")
+    
+    # セグメント候補の投資率分析
+    print(f"\n    🎯 セグメント候補別投資率分析:")
+    
+    segment_configs = [
+        # 3分割
+        {"name": "3分割-33%", "thresholds": [np.percentile(assets, 33), np.percentile(assets, 67)]},
+        {"name": "3分割-25%", "thresholds": [np.percentile(assets, 25), np.percentile(assets, 75)]},
+        # 4分割
+        {"name": "4分割-25%", "thresholds": [np.percentile(assets, 25), np.percentile(assets, 50), np.percentile(assets, 75)]},
+        # 投資率ベース（極端な分割）
+        {"name": "極端分割", "thresholds": [np.percentile(assets, 10), np.percentile(assets, 90)]},
+    ]
+    
+    best_config = None
+    best_separation = 0
+    
+    for config in segment_configs:
+        thresholds = config["thresholds"]
+        segments = []
+        
+        if len(thresholds) == 2:
+            # 3分割
+            mask_low = assets <= thresholds[0]
+            mask_mid = (assets > thresholds[0]) & (assets <= thresholds[1])
+            mask_high = assets > thresholds[1]
+            segments = [
+                {"name": "低資産", "mask": mask_low},
+                {"name": "中資産", "mask": mask_mid},
+                {"name": "高資産", "mask": mask_high}
+            ]
+        elif len(thresholds) == 3:
+            # 4分割
+            mask_low = assets <= thresholds[0]
+            mask_mid1 = (assets > thresholds[0]) & (assets <= thresholds[1])
+            mask_mid2 = (assets > thresholds[1]) & (assets <= thresholds[2])
+            mask_high = assets > thresholds[2]
+            segments = [
+                {"name": "低資産", "mask": mask_low},
+                {"name": "中低資産", "mask": mask_mid1},
+                {"name": "中高資産", "mask": mask_mid2},
+                {"name": "高資産", "mask": mask_high}
+            ]
+        
+        print(f"\n    📋 {config['name']} セグメント:")
+        investment_rates = []
+        
+        for segment in segments:
+            mask = segment["mask"]
+            if sum(mask) > 0:
+                segment_investment_rate = y_train[mask].mean()
+                investment_rates.append(segment_investment_rate)
+                print(f"    {segment['name']:6s}: {sum(mask):5d}件, 投資率: {segment_investment_rate:.3f}")
+            else:
+                investment_rates.append(0)
+                print(f"    {segment['name']:6s}: {sum(mask):5d}件, 投資率: 0.000 (データなし)")
+        
+        # セグメント間の投資率分離度計算
+        if len(investment_rates) >= 2:
+            separation = max(investment_rates) - min(investment_rates)
+            print(f"    投資率分離度: {separation:.3f}")
+            
+            if separation > best_separation:
+                best_separation = separation
+                best_config = config
+    
+    print(f"\n    🏆 最適セグメント: {best_config['name'] if best_config else 'なし'}")
+    print(f"    最高分離度: {best_separation:.3f}")
+    
+    return best_config
+
+def train_segmented_models(X_train, y_train, X_val, y_val, asset_config, model_name="RandomForest"):
+    """🚀 資産セグメント別モデル学習"""
+    
+    print(f"\n    🚀 {model_name} セグメント別モデル学習開始...")
+    
+    asset_column = '時価価額_処理済み'
+    if asset_column not in X_train.columns:
+        asset_column = '時価価額'
+    
+    assets_train = X_train[asset_column].values
+    assets_val = X_val[asset_column].values
+    thresholds = asset_config["thresholds"]
+    
+    # セグメント定義
+    if len(thresholds) == 2:
+        segments = [
+            {"name": "低資産", "train_mask": assets_train <= thresholds[0], 
+             "val_mask": assets_val <= thresholds[0]},
+            {"name": "中資産", "train_mask": (assets_train > thresholds[0]) & (assets_train <= thresholds[1]),
+             "val_mask": (assets_val > thresholds[0]) & (assets_val <= thresholds[1])},
+            {"name": "高資産", "train_mask": assets_train > thresholds[1],
+             "val_mask": assets_val > thresholds[1]}
+        ]
+    
+    segment_models = {}
+    segment_results = {}
+    overall_predictions = np.zeros(len(y_val))
+    overall_probabilities = np.zeros(len(y_val))
+    
+    for i, segment in enumerate(segments):
+        seg_name = segment["name"]
+        train_mask = segment["train_mask"]
+        val_mask = segment["val_mask"]
+        
+        print(f"\n    📊 {seg_name}セグメント学習:")
+        print(f"    学習データ: {sum(train_mask)}件 (投資率: {y_train[train_mask].mean():.3f})")
+        print(f"    検証データ: {sum(val_mask)}件")
+        
+        if sum(train_mask) < 100 or sum(val_mask) < 10:
+            print(f"    ⚠️ データ不足によりスキップ")
+            continue
+        
+        # セグメント専用データ
+        X_train_seg = X_train[train_mask]
+        y_train_seg = y_train[train_mask]
+        X_val_seg = X_val[val_mask]
+        y_val_seg = y_val[val_mask]
+        
+        # セグメント特化モデル設定
+        if y_train_seg.sum() < 10:  # 正例が少ない場合
+            print(f"    ⚠️ 正例不足: 保守的設定適用")
+            model = RandomForestClassifier(
+                n_estimators=50,
+                max_depth=5,
+                min_samples_split=20,
+                min_samples_leaf=10,
+                class_weight='balanced',
+                random_state=42
+            )
+        else:
+            # セグメント特化アグレッシブ設定
+            investment_rate = y_train_seg.mean()
+            print(f"    🎯 投資率: {investment_rate:.3f} → 特化設定適用")
+            
+            if investment_rate > 0.4:  # 高投資率セグメント
+                model = RandomForestClassifier(
+                    n_estimators=150,
+                    max_depth=12,
+                    min_samples_split=5,
+                    min_samples_leaf=3,
+                    max_features='sqrt',
+                    class_weight={0: 1, 1: 2},  # 軽い正例重み
+                    random_state=42
+                )
+            elif investment_rate > 0.2:  # 中投資率セグメント
+                model = RandomForestClassifier(
+                    n_estimators=200,
+                    max_depth=15,
+                    min_samples_split=8,
+                    min_samples_leaf=4,
+                    max_features='sqrt',
+                    class_weight='balanced',
+                    random_state=42
+                )
+            else:  # 低投資率セグメント
+                model = RandomForestClassifier(
+                    n_estimators=300,
+                    max_depth=20,
+                    min_samples_split=5,
+                    min_samples_leaf=2,
+                    max_features='sqrt',
+                    class_weight={0: 1, 1: 5},  # 強い正例重み
+                    random_state=42
+                )
+        
+        # データクリーニング（セグメント別）
+        X_train_clean = X_train_seg.copy()
+        X_val_clean = X_val_seg.copy()
+        
+        numeric_columns = X_train_clean.select_dtypes(include=[np.number]).columns
+        for col in numeric_columns:
+            X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+            X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+        
+        # モデル学習
+        try:
+            model.fit(X_train_clean, y_train_seg)
+            
+            # 予測
+            y_pred_proba = model.predict_proba(X_val_clean)[:, 1]
+            
+            # セグメント専用閾値最適化
+            best_f1 = 0
+            best_threshold = 0.5
+            
+            for threshold in np.arange(0.1, 0.9, 0.05):
+                y_pred = (y_pred_proba >= threshold).astype(int)
+                if sum(y_pred) > 0 and sum(y_val_seg) > 0:
+                    f1 = f1_score(y_val_seg, y_pred)
+                    if f1 > best_f1:
+                        best_f1 = f1
+                        best_threshold = threshold
+            
+            # 最終予測
+            y_pred_final = (y_pred_proba >= best_threshold).astype(int)
+            
+            # セグメント結果評価
+            if sum(y_val_seg) > 0:
+                precision = precision_score(y_val_seg, y_pred_final, zero_division=0)
+                recall = recall_score(y_val_seg, y_pred_final, zero_division=0)
+                f1 = f1_score(y_val_seg, y_pred_final, zero_division=0)
+                auc = roc_auc_score(y_val_seg, y_pred_proba) if len(np.unique(y_val_seg)) > 1 else 0
+                
+                print(f"    📈 {seg_name}結果: P={precision:.3f}, R={recall:.3f}, F1={f1:.3f}, AUC={auc:.3f}")
+                print(f"    最適閾値: {best_threshold:.2f}")
+                
+                # 確率分離度分析
+                if len(np.unique(y_val_seg)) > 1:
+                    pos_probs = y_pred_proba[y_val_seg == 1]
+                    neg_probs = y_pred_proba[y_val_seg == 0]
+                    separation = pos_probs.mean() - neg_probs.mean()
+                    print(f"    確率分離度: {separation:.3f}")
+                
+                segment_results[seg_name] = {
+                    'precision': precision,
+                    'recall': recall,
+                    'f1_score': f1,
+                    'auc': auc,
+                    'threshold': best_threshold,
+                    'separation': separation if len(np.unique(y_val_seg)) > 1 else 0
+                }
+            
+            # 全体予測に統合
+            overall_predictions[val_mask] = y_pred_final
+            overall_probabilities[val_mask] = y_pred_proba
+            segment_models[seg_name] = {
+                'model': model,
+                'threshold': best_threshold
+            }
+            
+        except Exception as e:
+            print(f"    ❌ {seg_name}エラー: {e}")
+            continue
+    
+    # 全体結果の評価
+    print(f"\n    🎯 セグメント統合結果:")
+    
+    if sum(overall_predictions) > 0:
+        overall_accuracy = accuracy_score(y_val, overall_predictions)
+        overall_precision = precision_score(y_val, overall_predictions, zero_division=0)
+        overall_recall = recall_score(y_val, overall_predictions, zero_division=0)
+        overall_f1 = f1_score(y_val, overall_predictions, zero_division=0)
+        overall_auc = roc_auc_score(y_val, overall_probabilities) if len(np.unique(y_val)) > 1 else 0
+        
+        cm = confusion_matrix(y_val, overall_predictions)
+        tn, fp, fn, tp = cm.ravel()
+        
+        print(f"    ┌─────────────┬─────────────┐")
+        print(f"    │  予測\\実際   │     0      │     1      │")
+        print(f"    ├─────────────┼─────────────┤")
+        print(f"    │     0       │   {tn:8d} │   {fn:8d} │")
+        print(f"    │     1       │   {fp:8d} │   {tp:8d} │")
+        print(f"    └─────────────┴─────────────┘")
+        print(f"    Accuracy:  {overall_accuracy:.4f}")
+        print(f"    Precision: {overall_precision:.4f}")
+        print(f"    Recall:    {overall_recall:.4f}")
+        print(f"    F1-Score:  {overall_f1:.4f}")
+        print(f"    AUC:       {overall_auc:.4f}")
+        
+        # 全体確率分離度
+        if len(np.unique(y_val)) > 1:
+            pos_probs = overall_probabilities[y_val == 1]
+            neg_probs = overall_probabilities[y_val == 0]
+            overall_separation = pos_probs.mean() - neg_probs.mean()
+            print(f"    全体確率分離度: {overall_separation:.4f}")
+        
+        return {
+            'models': segment_models,
+            'overall_metrics': {
+                'accuracy': overall_accuracy,
+                'precision': overall_precision,
+                'recall': overall_recall,
+                'f1_score': overall_f1,
+                'auc': overall_auc,
+                'confusion_matrix': cm,
+                'probability_separation': overall_separation if len(np.unique(y_val)) > 1 else 0
+            },
+            'segment_results': segment_results,
+            'asset_config': asset_config
+        }
+    else:
+        print(f"    ❌ 全体予測に失敗")
+        return None
+
+def train_and_evaluate_advanced_model(X_train, y_train, X_val, y_val, model_name="LightGBM"):
+    """🚀 確率分離度向上のための革新的単一モデル（極端な不均衡維持戦略）"""
+    
+    print(f"    🎯 革新的確率分離戦略開始...")
+    print(f"    元のデータ分布: 0={sum(y_train==0)}件, 1={sum(y_train==1)}件")
+    
+    # Step 1: データクリーニング（最小限）
+    X_train_clean = X_train.copy()
+    X_val_clean = X_val.copy()
+    
+    # 数値列のNaN/Inf処理（簡略版）
+    numeric_columns = X_train_clean.select_dtypes(include=[np.number]).columns
+    for col in numeric_columns:
+        X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+        X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+    
+    # Step 2: 🎯 極端な不均衡維持 + 軽微なアンダーサンプリング
+    minority_ratio = sum(y_train == 1) / sum(y_train == 0)
+    print(f"    元の正例比率: {minority_ratio:.3f}")
+    
+    # 軽微なアンダーサンプリングのみ（ノイズ除去目的）
+    undersampler = RandomUnderSampler(
+        sampling_strategy=0.9,  # 軽微な削減
+        random_state=42
+    )
+    X_train_final, y_train_final = undersampler.fit_resample(X_train_clean, y_train)
+    final_ratio = sum(y_train_final == 1) / sum(y_train_final == 0)
+    print(f"    📉 軽微アンダーサンプリング後: 0={sum(y_train_final == 0)}件, 1={sum(y_train_final == 1)}件")
+    print(f"    最終正例比率: {final_ratio:.3f} (極端な不均衡を維持)")
+    
+    # Step 3: 🔥 確率分離度向上のための極端にアグレッシブなモデル設定
+    if model_name == "LightGBM":
+        model = lgb.LGBMClassifier(
+            objective='binary',
+            metric='binary_logloss',
+            # 🎯 確率分離度向上のための革新的パラメータ
+            num_leaves=127,           # 大幅増加（複雑なパターン学習）
+            learning_rate=0.15,       # 高学習率
+            n_estimators=300,         # 多数のツリー
+            min_child_samples=5,      # 低制約（細かいパターン）
+            subsample=0.8,            # サブサンプリング
+            colsample_bytree=0.8,     # 特徴量サブサンプリング
+            reg_alpha=0.1,            # 軽い正則化
+            reg_lambda=0.1,           # 軽い正則化
+            class_weight='balanced',   # クラス重み調整
+            random_state=42,
+            verbose=-1
+        )
+    elif model_name == "RandomForest":
+        model = RandomForestClassifier(
+            n_estimators=200,         # 多数のツリー
+            max_depth=15,             # 深い木
+            min_samples_split=10,     # 低制約
+            min_samples_leaf=5,       # 低制約
+            max_features='sqrt',      # 特徴量サブサンプリング
+            class_weight='balanced',  # クラス重み調整
+            random_state=42
+        )
+    elif model_name == "XGBoost":
+        model = xgb.XGBClassifier(
+            objective='binary:logistic',
+            learning_rate=0.1,
+            max_depth=8,              # 深い木
+            n_estimators=200,         # 多数のツリー
+            subsample=0.8,
+            colsample_bytree=0.8,
+            scale_pos_weight=sum(y_train_final == 0) / sum(y_train_final == 1),
+            random_state=42
+        )
+    else:  # LogisticRegression
+        model = LogisticRegression(
+            class_weight='balanced',
+            C=0.5,                    # 中程度の正則化
+            random_state=42,
+            max_iter=1000
+        )
+    
+    # Step 4: モデル学習
+    model.fit(X_train_final, y_train_final)
+    
+    # Step 5: 🎯 確率分離度重視の閾値選択
+    y_val_pred_proba = model.predict_proba(X_val_clean)[:, 1]
+    
+    print(f"    📊 予測確率の統計:")
+    print(f"    平均: {y_val_pred_proba.mean():.4f}")
+    print(f"    標準偏差: {y_val_pred_proba.std():.4f}")
+    print(f"    範囲: [{y_val_pred_proba.min():.4f}, {y_val_pred_proba.max():.4f}]")
+    
+    # 確率分離度を直接計算
+    positive_probs = y_val_pred_proba[y_val == 1]
+    negative_probs = y_val_pred_proba[y_val == 0]
+    prob_separation = positive_probs.mean() - negative_probs.mean()
+    
+    print(f"    🎯 確率分離度分析:")
+    print(f"    正例の予測確率: 平均={positive_probs.mean():.4f}, 標準偏差={positive_probs.std():.4f}")
+    print(f"    負例の予測確率: 平均={negative_probs.mean():.4f}, 標準偏差={negative_probs.std():.4f}")
+    print(f"    確率分離度: {prob_separation:.4f} ({'🎉良好' if prob_separation > 0.1 else '⚠️要改善' if prob_separation > 0.05 else '❌不十分'})")
+    
+    # AUC重視の閾値選択（確率分離度が十分な場合のみ）
+    if prob_separation > 0.05:
+        # 確率分離度が良好な場合：F1最適化
+        thresholds = np.arange(0.1, 0.9, 0.05)
+        best_f1 = 0
+        best_threshold = 0.5
+        
+        for threshold in thresholds:
+            y_val_pred = (y_val_pred_proba >= threshold).astype(int)
+            if sum(y_val_pred) > 0:
+                cm = confusion_matrix(y_val, y_val_pred)
+                tn, fp, fn, tp = cm.ravel()
+                precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+                recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+                f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+                
+                if f1 > best_f1:
+                    best_f1 = f1
+                    best_threshold = threshold
+        
+        print(f"    🎯 F1最適化: 最適閾値={best_threshold:.2f}, F1={best_f1:.4f}")
+    else:
+        # 確率分離度が不十分な場合：Recall優先（従来通り）
+        best_threshold = 0.3
+        print(f"    ⚠️ 確率分離度不十分: Recall優先閾値={best_threshold:.2f}")
+    
+    # 最終評価
+    y_val_pred = (y_val_pred_proba >= best_threshold).astype(int)
+    cm = confusion_matrix(y_val, y_val_pred)
+    tn, fp, fn, tp = cm.ravel()
+    
+    accuracy = (tp + tn) / (tp + tn + fp + fn)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+    f1_score = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+    val_auc = roc_auc_score(y_val, y_val_pred_proba)
+    
+    print(f"    📊 最終結果:")
+    print(f"    ┌─────────────┬─────────────┐")
+    print(f"    │  予測\\実際   │     0      │     1      │")
+    print(f"    ├─────────────┼─────────────┤")
+    print(f"    │     0       │   {tn:8d} │   {fn:8d} │")
+    print(f"    │     1       │   {fp:8d} │   {tp:8d} │")
+    print(f"    └─────────────┴─────────────┘")
+    print(f"    Accuracy:  {accuracy:.4f}")
+    print(f"    Precision: {precision:.4f}")
+    print(f"    Recall:    {recall:.4f}")
+    print(f"    F1-Score:  {f1_score:.4f}")
+    print(f"    AUC:       {val_auc:.4f}")
+    print(f"    確率分離度: {prob_separation:.4f}")
+    
+    return model, val_auc, {
+        'accuracy': accuracy,
+        'precision': precision,
+        'recall': recall,
+        'f1_score': f1_score,
+        'threshold': best_threshold,
+        'confusion_matrix': cm,
+        'probability_separation': prob_separation,
+        'feature_importance': getattr(model, 'feature_importances_', None)
+    }
+
 def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGBM"):
     """クラス不均衡対策付きモデルの学習と評価（単一段階）"""
     
@@ -1318,32 +1805,51 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
     minority_ratio = sum(y_train == 1) / sum(y_train == 0)
     print(f"    少数クラス比率: {minority_ratio:.3f}")
     
-    # 🎯 確率分離度向上のための極端な不均衡学習
-    if minority_ratio < 0.15:
-        # 確率分離度向上：極端な不均衡を維持
-        sampling_strategy = 0.2
-    elif minority_ratio < 0.25:
-        # 軽微な調整のみ
-        sampling_strategy = 0.3
-    elif minority_ratio < 0.35:
-        # 自然に近い分布を維持
-        sampling_strategy = None  # SMOTEを使わない
-    else:
-        # 既にバランスが取れている場合
-        sampling_strategy = None
+    # 🎯 アンダーサンプリング + SMOTE の組み合わせ戦略
+    print(f"    🔄 確率分離度向上のためのサンプリング戦略...")
     
-    if sampling_strategy is not None:
-        print(f"    SMOTE比率設定: {sampling_strategy}")
-        smote = SMOTE(sampling_strategy=sampling_strategy, random_state=42)
-        X_train_balanced, y_train_balanced = smote.fit_resample(X_train_clean, y_train)
-        print(f"    SMOTE適用後: 0={sum(y_train_balanced==0)}件, 1={sum(y_train_balanced==1)}件")
+    # Step 1: アンダーサンプリングで負例のノイズを削減
+    if minority_ratio < 0.4:  # 不均衡が大きい場合のみアンダーサンプリング
+        # 負例を削減して質の高いデータに絞る
+        undersampler_ratio = min(0.5, minority_ratio * 3)  # 正例の3倍まで
+        print(f"    📉 アンダーサンプリング適用: 負例を{undersampler_ratio:.1f}倍に削減")
+        
+        undersampler = RandomUnderSampler(
+            sampling_strategy=undersampler_ratio,
+            random_state=42
+        )
+        X_train_under, y_train_under = undersampler.fit_resample(X_train_clean, y_train)
+        print(f"    アンダーサンプリング後: 0={sum(y_train_under == 0)}件, 1={sum(y_train_under == 1)}件")
+        
+        # Step 2: アンダーサンプリング後にSMOTEで微調整
+        minority_ratio_after = sum(y_train_under == 1) / sum(y_train_under == 0)
+        print(f"    アンダーサンプリング後の正例比率: {minority_ratio_after:.3f}")
+        
+        if minority_ratio_after < 0.7:  # まだ不均衡なら軽くSMOTE
+            smote_ratio = min(0.8, minority_ratio_after + 0.2)
+            print(f"    📈 SMOTE微調整: {smote_ratio:.1f}まで増加")
+            smote = SMOTE(sampling_strategy=smote_ratio, random_state=42)
+            X_train_balanced, y_train_balanced = smote.fit_resample(X_train_under, y_train_under)
+            print(f"    最終バランス: 0={sum(y_train_balanced == 0)}件, 1={sum(y_train_balanced == 1)}件")
+        else:
+            print(f"    📊 バランス良好: SMOTE不要")
+            X_train_balanced, y_train_balanced = X_train_under, y_train_under
     else:
-        print(f"    SMOTE適用なし: データ比率が適度なため、元データを使用")
-        X_train_balanced, y_train_balanced = X_train_clean, y_train
-        print(f"    元データ: 0={sum(y_train_balanced==0)}件, 1={sum(y_train_balanced==1)}件")
+        # 既にバランスが良い場合は軽いアンダーサンプリングのみ
+        print(f"    📊 軽微なアンダーサンプリング: ノイズ削減のみ")
+        undersampler = RandomUnderSampler(
+            sampling_strategy=0.8,  # 少し削減
+            random_state=42
+        )
+        X_train_balanced, y_train_balanced = undersampler.fit_resample(X_train_clean, y_train)
+        print(f"    ノイズ削減後: 0={sum(y_train_balanced == 0)}件, 1={sum(y_train_balanced == 1)}件")
+    
+    # 最終的なバランス確認
+    final_ratio = sum(y_train_balanced == 1) / sum(y_train_balanced == 0)
+    print(f"    🎯 最終正例比率: {final_ratio:.3f} ({'バランス良好' if final_ratio > 0.3 else '要注意'})")
     
     # SMOTEを適用しない場合はclass_weightでバランス調整
-    use_class_weight = sampling_strategy is None
+    use_class_weight = False  # アンダーサンプリングを使用したのでclass_weightは不要
     
     # モデル名から基本的なモデルタイプを抽出（2段階対応）
     base_model_name = model_name.replace("_Stage2", "")
@@ -1551,9 +2057,10 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
         feature_importance_pairs = list(zip(feature_importance, range(len(feature_importance))))
         feature_importance_pairs.sort(reverse=True)
         
+        feature_names = X_train_balanced.columns if hasattr(X_train_balanced, 'columns') else [f'feature_{i}' for i in range(len(feature_importance))]
         for i, (importance, idx) in enumerate(feature_importance_pairs[:10]):
-            if idx < len(feature_columns):
-                feature_name = feature_columns[idx]
+            if idx < len(feature_names):
+                feature_name = feature_names[idx]
                 # LightGBMの場合は重要度を正規化
                 if model_name == "LightGBM":
                     normalized_importance = importance / sum(feature_importance)
@@ -1734,16 +2241,36 @@ for period in range(1, 7):
     
     # 各モデルで学習・評価
     period_model_results = {}
+    asset_config = None  # 初期化
     
     for model_name in models_to_train:
         try:
-            print(f"\n    === {model_name} (2段階モデル) ===")
+            print(f"\n    === {model_name} (資産セグメント別モデル) ===")
             
-            # LightGBMは生データ、他のモデルはスケーリング後のデータを使用
-            if model_name == "LightGBM":
-                model, val_auc, metrics = train_and_evaluate_two_stage_model(X_train_lightgbm, y_train, X_val_lightgbm, y_val, model_name)
+            # Step 1: 資産セグメント分析
+            if model_name == "RandomForest":  # 最初のモデルでのみ分析
+                asset_config = analyze_asset_segments(X_train_others, y_train)
+            
+            if asset_config is not None:
+                # Step 2: セグメント別モデル学習
+                if model_name == "LightGBM":
+                    # LightGBMには後で対応
+                    model, val_auc, metrics = train_and_evaluate_advanced_model(X_train_lightgbm, y_train, X_val_lightgbm, y_val, model_name)
+                else:
+                    segment_result = train_segmented_models(X_train_others, y_train, X_val_others, y_val, asset_config, model_name)
+                    if segment_result:
+                        model = segment_result
+                        val_auc = segment_result['overall_metrics']['auc']
+                        metrics = segment_result['overall_metrics']
+                    else:
+                        # フォールバック
+                        model, val_auc, metrics = train_and_evaluate_advanced_model(X_train_others, y_train, X_val_others, y_val, model_name)
             else:
-                model, val_auc, metrics = train_and_evaluate_two_stage_model(X_train_others, y_train, X_val_others, y_val, model_name)
+                # 🎯 フォールバック: 革新的単一モデル戦略
+                if model_name == "LightGBM":
+                    model, val_auc, metrics = train_and_evaluate_advanced_model(X_train_lightgbm, y_train, X_val_lightgbm, y_val, model_name)
+                else:
+                    model, val_auc, metrics = train_and_evaluate_advanced_model(X_train_others, y_train, X_val_others, y_val, model_name)
             
             print(f"    {model_name}: 最終AUC {val_auc:.4f}")
             
@@ -1823,35 +2350,8 @@ for period in range(1, 7):
         print(f"    特徴量の形状: {X_test.shape}")
         print(f"    特徴量の列名: {list(X_test.columns)}")
         
-        # 予測確率（2段階モデル対応）
-        if isinstance(model, dict) and model.get('model_type') == '2stage':
-            # 2段階モデルの予測
-            stage1_pred_proba = model['stage1_model'].predict_proba(X_test)[:, 1]
-            stage1_pred = (stage1_pred_proba >= model['stage1_threshold']).astype(int)
-            
-            test_pred_proba = np.zeros(len(X_test))
-            
-            # 第1段階で0と予測されたものは低確率のまま
-            stage1_negative_mask = stage1_pred == 0
-            test_pred_proba[stage1_negative_mask] = stage1_pred_proba[stage1_negative_mask]
-            
-            # 第1段階で1と予測されたもの → 第2段階で再分類
-            stage1_positive_mask = stage1_pred == 1
-            print(f"    第1段階で1と予測: {sum(stage1_positive_mask)}件")
-            
-            if sum(stage1_positive_mask) > 0:
-                X_test_stage2 = X_test[stage1_positive_mask]
-                stage2_pred_proba = model['stage2_model'].predict_proba(X_test_stage2)[:, 1]
-                stage2_threshold = model['stage2_threshold']
-                stage2_pred = (stage2_pred_proba >= stage2_threshold).astype(int)
-                
-                print(f"    第2段階で1と予測: {sum(stage2_pred)}件")
-                
-                # 第2段階の結果を使用
-                test_pred_proba[stage1_positive_mask] = stage2_pred_proba
-        else:
-            # 通常の単一段階モデル
-            test_pred_proba = model.predict_proba(X_test)[:, 1]
+        # 予測確率（革新的単一モデル対応）
+        test_pred_proba = model.predict_proba(X_test)[:, 1]
         
         print(f"    予測確率の統計: 平均={test_pred_proba.mean():.4f}, 標準偏差={test_pred_proba.std():.4f}")
         print(f"    予測確率の範囲: 最小={test_pred_proba.min():.4f}, 最大={test_pred_proba.max():.4f}")
