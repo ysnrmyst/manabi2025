@@ -1,0 +1,165 @@
+# Git管理対象外ファイル設定
+# CodeフォルダとDocsフォルダ以外を除外
+
+# 全ファイル・フォルダを除外（デフォルト）
+*
+
+# Codeフォルダを除外解除（管理対象に含める）
+!Code/
+!Code/**
+
+# Docsフォルダを除外解除（管理対象に含める）
+!Docs/
+!Docs/**
+
+# .gitignoreファイル自体は管理対象に含める
+!.gitignore
+
+# READMEファイルも管理対象に含める
+!README*
+!readme*
+
+# プロジェクト設定ファイルも管理対象に含める
+!*.md
+!*.txt
+!*.json
+!*.yaml
+!*.yml
+
+# 特定のファイル・フォルダを明示的に除外
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.temp
+
+# Python関連（Codeフォルダ内でも除外したい場合）
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# pyenv
+.python-version
+
+# pipenv
+Pipfile.lock
+
+# PEP 582
+__pypackages__/
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# SageMath parsed files
+*.sage.py
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Spyder project settings
+.spyderproject
+.spyproject
+
+# Rope project settings
+.ropeproject
+
+# mkdocs documentation
+/site
+
+# mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Pyre type checker
+.pyre/
+
+# IDE関連
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS関連
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# データファイル（大きなファイル）
+*.csv
+*.xlsx
+*.xls
+*.parquet
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+
+# 画像ファイル
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.bmp
+*.tiff
+*.svg
+
+# 動画ファイル
+*.mp4
+*.avi
+*.mov
+*.wmv
+*.flv
+
+# 音声ファイル
+*.mp3
+*.wav
+*.flac
+*.aac
+
+# 圧縮ファイル
+*.zip
+*.rar
+*.7z
+*.tar
+*.gz
+
+# その他のバイナリファイル
+*.pdf
+*.doc
+*.docx
+*.ppt
+*.pptx
