@@ -124,18 +124,18 @@ def create_features(df):
     """特徴量エンジニアリング（外れ値・欠損値処理付き）"""
     df = df.copy()
     
-    # 1. 外れ値処理（IQR法）
+    # 1. 外れ値処理（より緩やかな設定）
     def handle_outliers(series, name):
         Q1 = series.quantile(0.25)
         Q3 = series.quantile(0.75)
         IQR = Q3 - Q1
-        lower_bound = Q1 - 1.5 * IQR
-        upper_bound = Q3 + 1.5 * IQR
+        lower_bound = Q1 - 2.0 * IQR  # 1.5 → 2.0に緩和
+        upper_bound = Q3 + 2.0 * IQR  # 1.5 → 2.0に緩和
         
         # 外れ値フラグの作成
         df[f'{name}_外れ値フラグ'] = ((series < lower_bound) | (series > upper_bound)).astype(int)
         
-        # 外れ値のクリッピング
+        # 外れ値のクリッピング（より緩やか）
         series_clipped = np.clip(series, lower_bound, upper_bound)
         
         print(f"    {name}: 外れ値 {sum(df[f'{name}_外れ値フラグ'])}件 ({sum(df[f'{name}_外れ値フラグ'])/len(df)*100:.1f}%)")
@@ -188,6 +188,30 @@ def create_features(df):
                                  labels=[0, 1, 2, 3, 4])
     df['損益率_カテゴリ'] = df['損益率_カテゴリ'].fillna(0).astype(int)
     
+    # 9. 新しい特徴量の追加（誤分類分析結果に基づく）
+    # 年末フラグ（9-12月）
+    df['年末フラグ'] = (df['month'] >= 9).astype(int)
+    
+    # 投資規模カテゴリ（より細かい分類）
+    df['投資規模_細分類'] = pd.cut(df['取得価額_処理済み'], 
+                                 bins=[0, 50, 100, 200, 500, float('inf')],
+                                 labels=[0, 1, 2, 3, 4])
+    df['投資規模_細分類'] = df['投資規模_細分類'].fillna(0).astype(int)
+    
+    # 投資規模の対数変換（スケール差を縮小）
+    df['取得価額_対数調整'] = np.log1p(df['取得価額_処理済み']) / 10  # スケールを縮小
+    
+    # 損失フラグ（損益率がマイナス）
+    df['損失フラグ'] = (df['損益率'] < 0).astype(int)
+    
+    # 投資規模と損益率の組み合わせ特徴量
+    df['投資効率_複合'] = df['取得価額_対数調整'] * df['損益率']
+    
+    print(f"    年末フラグ: {df['年末フラグ'].sum()}件 ({df['年末フラグ'].sum()/len(df)*100:.1f}%)")
+    print(f"    投資規模_細分類: 平均={df['投資規模_細分類'].mean():.2f}")
+    print(f"    損失フラグ: {df['損失フラグ'].sum()}件 ({df['損失フラグ'].sum()/len(df)*100:.1f}%)")
+    print(f"    投資効率_複合: 平均={df['投資効率_複合'].mean():.4f}")
+    
     return df
 
 # =============================================================================
@@ -225,15 +249,14 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
     print(f"    少数クラス比率: {minority_ratio:.3f}")
     
     if minority_ratio < 0.3:
-        # 少数クラスが30%未満の場合、30%まで増加
-        sampling_strategy = 0.3
-    elif minority_ratio < 0.4:
-        # 少数クラスが40%未満の場合、40%まで増加
+        # 少数クラスが30%未満の場合、40%まで増加（控えめに）
         sampling_strategy = 0.4
+    elif minority_ratio < 0.4:
+        # 少数クラスが40%未満の場合、50%まで増加（控えめに）
+        sampling_strategy = 0.5
     else:
-        # 少数クラスが40%以上の場合、SMOTEを適用しない
-        print("    少数クラスが十分なため、SMOTEをスキップします")
-        X_train_balanced, y_train_balanced = X_train, y_train
+        # 少数クラスが40%以上の場合、60%まで増加（控えめに）
+        sampling_strategy = 0.6
     
     print(f"    SMOTE比率設定: {sampling_strategy}")
     smote = SMOTE(sampling_strategy=sampling_strategy, random_state=42)
@@ -246,9 +269,9 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
             objective='binary',
             metric='binary_logloss',
             # class_weight='balanced',  # クラス重みを無効化（SMOTEで十分）
-            num_leaves=31,  # より少ない葉（過学習防止）
-            learning_rate=0.05,  # より低い学習率（過学習防止）
-            n_estimators=100,  # より少ない木（過学習防止）
+            num_leaves=63,  # 葉の数を増加（表現力向上）
+            learning_rate=0.1,  # 学習率を増加（学習速度向上）
+            n_estimators=200,  # 木の数を増加（精度向上）
             verbose=-1,
             random_state=42
         )
@@ -326,20 +349,19 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
         # 閾値ごとの結果を表示
         print(f"    {threshold:4.2f} | {precision:9.4f} | {recall:6.4f} | {f1_score:8.4f}")
         
-        # より厳しい基準で閾値を選択
-        # Precisionが0.5以上でRecallが0.5以上の組み合わせを優先
-        if precision >= 0.5 and recall >= 0.5:
-            if f1_score > best_f1:
-                best_f1 = f1_score
-                best_threshold = threshold
-                best_metrics = {
-                    'threshold': threshold,
-                    'precision': precision,
-                    'recall': recall,
-                    'f1_score': f1_score
-                }
-                best_cm = cm_temp
-        elif f1_score > best_f1 and precision >= 0.3:  # 最低限Precision 30%以上
+        # より実用的な基準で閾値を選択
+        # F1-Scoreを重視しつつ、最低限のRecallを保証
+        if f1_score > best_f1 and recall >= 0.05:  # 最低限Recall 5%以上
+            best_f1 = f1_score
+            best_threshold = threshold
+            best_metrics = {
+                'threshold': threshold,
+                'precision': precision,
+                'recall': recall,
+                'f1_score': f1_score
+            }
+            best_cm = cm_temp
+        elif f1_score > best_f1 and precision >= 0.2:  # 最低限Precision 20%以上
             best_f1 = f1_score
             best_threshold = threshold
             best_metrics = {
@@ -378,12 +400,12 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
     print(f"    F1-Score:  {best_metrics['f1_score']:.4f}")
     
     # 閾値選択の理由を表示
-    if best_metrics['precision'] >= 0.5 and best_metrics['recall'] >= 0.5:
-        print(f"    ✅ 選択理由: Precision({best_metrics['precision']:.2f}) >= 0.5 かつ Recall({best_metrics['recall']:.2f}) >= 0.5")
-    elif best_metrics['precision'] >= 0.3:
-        print(f"    ⚠️  選択理由: Precision({best_metrics['precision']:.2f}) >= 0.3 の最高F1-Score")
+    if best_metrics['recall'] >= 0.05:
+        print(f"    ✅ 選択理由: Recall({best_metrics['recall']:.2f}) >= 0.05 の最高F1-Score")
+    elif best_metrics['precision'] >= 0.2:
+        print(f"    ⚠️  選択理由: Precision({best_metrics['precision']:.2f}) >= 0.2 の最高F1-Score")
     else:
-        print(f"    ❌ 選択理由: 最高F1-Score（Precisionが低すぎる可能性）")
+        print(f"    ❌ 選択理由: 最高F1-Score（実用性が低い可能性）")
     
     # 特徴量重要度の計算（全モデルで表示）
     feature_importance = None
@@ -403,15 +425,77 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
         for i, (importance, idx) in enumerate(feature_importance_pairs[:10]):
             if idx < len(feature_columns):
                 feature_name = feature_columns[idx]
-                print(f"    {i+1:2d}. {feature_name:20s}: {importance:.4f}")
+                # LightGBMの場合は重要度を正規化
+                if model_name == "LightGBM":
+                    normalized_importance = importance / sum(feature_importance)
+                    print(f"    {i+1:2d}. {feature_name:20s}: {normalized_importance:.4f}")
+                else:
+                    print(f"    {i+1:2d}. {feature_name:20s}: {importance:.4f}")
         
         # 重要度の合計を表示
         total_importance = sum(feature_importance)
-        print(f"    重要度合計: {total_importance:.4f}")
+        if model_name == "LightGBM":
+            print(f"    重要度合計: {total_importance:.4f} (正規化後: 1.0000)")
+        else:
+            print(f"    重要度合計: {total_importance:.4f}")
         
         # 上位5つの特徴量の重要度合計
         top5_importance = sum([importance for importance, _ in feature_importance_pairs[:5]])
-        print(f"    上位5つ重要度: {top5_importance:.4f} ({top5_importance/total_importance*100:.1f}%)")
+        if model_name == "LightGBM":
+            normalized_top5 = top5_importance / total_importance
+            print(f"    上位5つ重要度: {normalized_top5:.4f} ({normalized_top5*100:.1f}%)")
+        else:
+            print(f"    上位5つ重要度: {top5_importance:.4f} ({top5_importance/total_importance*100:.1f}%)")
+    
+    # 誤分類分析（実際は1だが0と予測されたケースの特徴量分析）
+    print(f"\n    🔍 誤分類分析:")
+    y_val_pred_final = (y_val_pred_proba >= best_threshold).astype(int)
+    false_negatives = (y_val == 1) & (y_val_pred_final == 0)  # 実際は1だが0と予測
+    false_positives = (y_val == 0) & (y_val_pred_final == 1)  # 実際は0だが1と予測
+    
+    # False Negative分析
+    if false_negatives.sum() > 0:
+        print(f"    ❌ 実際は1だが0と予測されたケース: {false_negatives.sum()}件")
+        
+        # 誤分類されたケースの特徴量統計
+        fn_features = X_val[false_negatives]
+        correct_features = X_val[(y_val == 1) & (y_val_pred_final == 1)]  # 正しく1と予測
+        
+        if len(correct_features) > 0:
+            print(f"    ✅ 正しく1と予測されたケース: {len(correct_features)}件")
+            
+            # 主要特徴量の比較
+            key_features = ['取得価額_処理済み', '時価価額_処理済み', '損益率', 'month']
+            print(f"    主要特徴量の比較（False Negative vs True Positive）:")
+            for feature in key_features:
+                if feature in fn_features.columns:
+                    fn_mean = fn_features[feature].mean()
+                    correct_mean = correct_features[feature].mean()
+                    print(f"      {feature}: FN平均={fn_mean:.4f}, TP平均={correct_mean:.4f}")
+    else:
+        print(f"    ✅ 実際は1だが0と予測されたケース: 0件（全て正しく予測）")
+    
+    # False Positive分析
+    if false_positives.sum() > 0:
+        print(f"\n    ❌ 実際は0だが1と予測されたケース: {false_positives.sum()}件")
+        
+        # 誤分類されたケースの特徴量統計
+        fp_features = X_val[false_positives]
+        correct_features = X_val[(y_val == 0) & (y_val_pred_final == 0)]  # 正しく0と予測
+        
+        if len(correct_features) > 0:
+            print(f"    ✅ 正しく0と予測されたケース: {len(correct_features)}件")
+            
+            # 主要特徴量の比較
+            key_features = ['取得価額_処理済み', '時価価額_処理済み', '損益率', 'month']
+            print(f"    主要特徴量の比較（False Positive vs True Negative）:")
+            for feature in key_features:
+                if feature in fp_features.columns:
+                    fp_mean = fp_features[feature].mean()
+                    correct_mean = correct_features[feature].mean()
+                    print(f"      {feature}: FP平均={fp_mean:.4f}, TN平均={correct_mean:.4f}")
+    else:
+        print(f"    ✅ 実際は0だが1と予測されたケース: 0件（全て正しく予測）")
     
     return model, val_auc, {
         'accuracy': accuracy,
@@ -429,15 +513,12 @@ def train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name="LightGB
 
 print("\n🔄 各予測期間での学習・検証開始...")
 
-# 特徴量定義（外れ値処理・多重共線性対策後の特徴量）
+# 特徴量定義（簡素化版）
 feature_columns = [
     '住所コード', '投資方針', 'year', 'month',
-    '取得価額_処理済み', '時価価額_処理済み', '評価損益_処理済み',
     '損益率', '投資有無',
-    '投資規模_合成', '投資効率_比率',
-    '取得価額_対数', '時価価額_対数', '評価損益_対数',
-    '投資規模_カテゴリ', '損益率_カテゴリ',
-    '取得価額_外れ値フラグ', '時価価額_外れ値フラグ', '評価損益_外れ値フラグ'
+    '損益率_カテゴリ',
+    '年末フラグ', '損失フラグ'
 ]
 
 # 各期間の結果を保存
@@ -466,13 +547,38 @@ for period in range(1, 7):
     X_val = val_data[feature_columns]
     y_val = val_data['y']
     
+    # 特徴量のスケーリング（LightGBMは不要だが、他のモデルのため）
+    from sklearn.preprocessing import StandardScaler
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+    X_val_scaled = scaler.transform(X_val)
+    
+    # スケーリング後のデータをDataFrameに変換
+    X_train_scaled_df = pd.DataFrame(X_train_scaled, columns=feature_columns, index=X_train.index)
+    X_val_scaled_df = pd.DataFrame(X_val_scaled, columns=feature_columns, index=X_val.index)
+    
+    print(f"    特徴量スケーリング完了")
+    print(f"    スケーリング前の統計: 平均={X_train.mean().mean():.4f}, 標準偏差={X_train.std().mean():.4f}")
+    print(f"    スケーリング後の統計: 平均={X_train_scaled_df.mean().mean():.4f}, 標準偏差={X_train_scaled_df.std().mean():.4f}")
+    
+    # LightGBMは生データ、他のモデルはスケーリング後のデータを使用
+    X_train_lightgbm = X_train
+    X_val_lightgbm = X_val
+    X_train_others = X_train_scaled_df
+    X_val_others = X_val_scaled_df
+    
     # 各モデルで学習・評価
     period_model_results = {}
     
     for model_name in models_to_train:
         try:
             print(f"\n    === {model_name} ===")
-            model, val_auc, metrics = train_and_evaluate_model(X_train, y_train, X_val, y_val, model_name)
+            
+            # LightGBMは生データ、他のモデルはスケーリング後のデータを使用
+            if model_name == "LightGBM":
+                model, val_auc, metrics = train_and_evaluate_model(X_train_lightgbm, y_train, X_val_lightgbm, y_val, model_name)
+            else:
+                model, val_auc, metrics = train_and_evaluate_model(X_train_others, y_train, X_val_others, y_val, model_name)
             
             print(f"    {model_name}: AUC {val_auc:.4f}")
             
@@ -486,21 +592,22 @@ for period in range(1, 7):
             print(f"    {model_name}: エラー - {e}")
             continue
     
-    # 最良モデルを選択
+    # 最良モデルを選択（F1-Scoreベース）
     if period_model_results:
         best_model_name = max(period_model_results.keys(), 
-                             key=lambda x: period_model_results[x]['val_auc'])
+                             key=lambda x: period_model_results[x]['metrics']['f1_score'])
         best_model = period_model_results[best_model_name]['model']
-        best_auc = period_model_results[best_model_name]['val_auc']
+        best_f1 = period_model_results[best_model_name]['metrics']['f1_score']
         
-        print(f"  最良モデル: {best_model_name} (AUC: {best_auc:.4f})")
+        print(f"  最良モデル: {best_model_name} (F1-Score: {best_f1:.4f})")
         
         # 結果保存
         period_results[f'period_{period}'] = {
             'train_size': len(train_data),
             'val_size': len(val_data),
             'best_model': best_model_name,
-            'val_auc': best_auc,
+            'val_auc': period_model_results[best_model_name]['val_auc'],
+            'best_f1': best_f1,
             'best_metrics': period_model_results[best_model_name]['metrics'],
             'all_models': period_model_results
         }
@@ -511,18 +618,18 @@ for period in range(1, 7):
 # =============================================================================
 
 print("\n📋 各期間の結果サマリー:")
-print("期間 | 学習件数 | 検証件数 | 最良モデル | 検証AUC | Accuracy | Precision | Recall | F1-Score")
+print("期間 | 学習件数 | 検証件数 | 最良モデル | 検証AUC | F1-Score | Accuracy | Precision | Recall")
 print("-" * 100)
 for period in range(1, 7):
     if f'period_{period}' in period_results:
         result = period_results[f'period_{period}']
         metrics = result['best_metrics']
-        print(f"  {period}  | {result['train_size']:8d} | {result['val_size']:8d} | {result['best_model']:12s} | {result['val_auc']:.4f} | {metrics['accuracy']:.4f} | {metrics['precision']:.4f} | {metrics['recall']:.4f} | {metrics['f1_score']:.4f}")
+        print(f"  {period}  | {result['train_size']:8d} | {result['val_size']:8d} | {result['best_model']:12s} | {result['val_auc']:.4f} | {result['best_f1']:.4f} | {metrics['accuracy']:.4f} | {metrics['precision']:.4f} | {metrics['recall']:.4f}")
 
-# 平均AUC
+# 平均F1-Score
 if period_results:
-    mean_auc = np.mean([result['val_auc'] for result in period_results.values()])
-    print(f"\n平均検証AUC: {mean_auc:.4f}")
+    mean_f1 = np.mean([result['best_f1'] for result in period_results.values()])
+    print(f"\n平均F1-Score: {mean_f1:.4f}")
 
 # =============================================================================
 # 8. 最終予測（test.csv）
