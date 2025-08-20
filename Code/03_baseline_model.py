@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-03_統計的根拠に基づく真のベースラインモデル
+03_統計的根拠に基づく真のベースラインモデル（期間1-6対応版）
 テーマ3_"売れる相手"は誰だ？ - 金融業のAIマーケティング体験
 
 目的:
+- 期間1-6すべてでの統計的ベースライン分析
 - 作為的な重みづけを排除した純粋なRandomForest分析
 - 全体・誤分類パターン別の特徴量重要度分析
 - 統計的有意性検定による特徴量の科学的評価
 - TP, FN, FP, TN各群での特徴量分布分析
+- 期間間での性能比較と共通重要特徴量分析
 
 実行環境: Google Colaboratory（CPU推奨）
 作成日: 2024年
@@ -805,11 +807,23 @@ def create_contextual_features(df, nikkei_data=None):
             nikkei_path = "/content/drive/MyDrive/MDXQ/Nikkei.csv"
             nikkei_df = pd.read_csv(nikkei_path, encoding='utf-8')
             
-            # 基準年月形式の統一
-            nikkei_df['基準年月'] = pd.to_datetime(nikkei_df['基準年月'], format='%Y-%m').dt.strftime('%Y-%m')
+            print(f"        日経平均データ読み込み: {nikkei_df.shape}")
+            print(f"        列名: {list(nikkei_df.columns)}")
+            
+            # 基準年月形式の統一（既に正しい形式の場合はそのまま使用）
+            if '基準年月' in nikkei_df.columns:
+                # 既に正しい形式の場合
+                print(f"        基準年月形式確認: {nikkei_df['基準年月'].head()}")
+            else:
+                print("        ⚠️ 基準年月列が見つかりません")
+                raise KeyError("基準年月列が存在しません")
+            
+            # 日次変動率を計算（高値-安値/始値で近似）
+            nikkei_df['日次変動率'] = ((nikkei_df['高値'] - nikkei_df['安値']) / nikkei_df['始値'] * 100)
             
             print(f"        日経平均データ: {nikkei_df.shape[0]}件")
             print(f"        期間: {nikkei_df['基準年月'].min()} ～ {nikkei_df['基準年月'].max()}")
+            print(f"        利用可能列: 基準年月, 終値, 日次変動率(計算済み)")
             
         except Exception as e:
             print(f"        ⚠️ 日経平均データが見つかりません: {e}")
@@ -1089,7 +1103,130 @@ def select_optimal_features(statistical_results, importance_scores, feature_name
     return selected_features, feature_scores_df
 
 # =============================================================================
-# 7. 統計的重み調整関数
+# 7. 期間別分析関数
+# =============================================================================
+
+def analyze_single_period(X_train, y_train, X_val, y_val, feature_names, period_num):
+    """単一期間での統計的ベースライン分析"""
+    
+    print(f"\n🔧 期間{period_num} データクリーニング...")
+    
+    # データクリーニング
+    X_train_clean, X_val_clean = clean_data(X_train, X_val)
+    
+    print(f"    ✅ クリーニング完了: 学習{X_train_clean.shape}, 検証{X_val_clean.shape}")
+    
+    # 1. 純粋RandomForest学習
+    print(f"\n🌲 期間{period_num} - 純粋RandomForest分析...")
+    model, metrics = train_pure_randomforest(X_train_clean, y_train, X_val_clean, y_val, feature_names)
+    
+    # 2. 特徴量重要度分析
+    print(f"\n📊 期間{period_num} - 特徴量重要度分析...")
+    importance_analysis = analyze_feature_importance(
+        model, feature_names, X_val_clean, y_val, metrics['predictions']
+    )
+    
+    # 3. 統計的有意性検定
+    print(f"\n🔬 期間{period_num} - 統計的有意性検定...")
+    statistical_tests = perform_statistical_tests(
+        X_val_clean, y_val, metrics['predictions'], feature_names
+    )
+    
+    # 4. 特徴量選択
+    print(f"\n🎯 期間{period_num} - 統計的根拠による特徴量選択...")
+    selected_features, feature_scores_df = select_optimal_features(
+        statistical_tests, model.feature_importances_, feature_names, top_n=35
+    )
+    
+    # 5. 選択された特徴量での再学習
+    print(f"\n🚀 期間{period_num} - 選択特徴量でのモデル再学習...")
+    X_train_selected = X_train_clean[selected_features].copy()
+    X_val_selected = X_val_clean[selected_features].copy()
+    
+    selected_model, selected_metrics = train_pure_randomforest(
+        X_train_selected, y_train, X_val_selected, y_val, selected_features
+    )
+    
+    # 6. 統計的重み調整
+    print(f"\n🔧 期間{period_num} - 統計的重み調整...")
+    feature_weights = apply_statistical_weights(statistical_tests, selected_features)
+    
+    weighted_model, weighted_metrics = train_weighted_randomforest(
+        X_train_selected, y_train, X_val_selected, y_val, feature_weights
+    )
+    
+    # 7. 期間別結果サマリー
+    print(f"\n📈 期間{period_num} - 性能比較:")
+    print(f"    ベースライン AUC: {metrics['auc']:.4f}, F1: {metrics['f1_score']:.4f}")
+    print(f"    特徴量選択 AUC: {selected_metrics['auc']:.4f}, F1: {selected_metrics['f1_score']:.4f}")
+    print(f"    重み調整  AUC: {weighted_metrics['auc']:.4f}, F1: {weighted_metrics['f1_score']:.4f}")
+    
+    auc_improvement = weighted_metrics['auc'] - metrics['auc']
+    f1_improvement = weighted_metrics['f1_score'] - metrics['f1_score']
+    print(f"    総改善    AUC: {auc_improvement:+.4f}, F1: {f1_improvement:+.4f}")
+    
+    return {
+        'period': period_num,
+        'baseline_model': model,
+        'selected_model': selected_model,
+        'weighted_model': weighted_model,
+        'baseline_metrics': metrics,
+        'selected_metrics': selected_metrics,
+        'weighted_metrics': weighted_metrics,
+        'original_features': feature_names,
+        'selected_features': selected_features,
+        'feature_weights': feature_weights,
+        'feature_scores': feature_scores_df,
+        'importance_analysis': importance_analysis,
+        'statistical_tests': statistical_tests,
+        'auc_improvement': auc_improvement,
+        'f1_improvement': f1_improvement
+    }
+
+def clean_data(X_train, X_val):
+    """データクリーニング関数"""
+    
+    # データのコピー作成
+    X_train_clean = X_train.copy()
+    X_val_clean = X_val.copy()
+    
+    # カテゴリカル変数の処理
+    categorical_columns = X_train_clean.select_dtypes(include=['object']).columns
+    label_encoders = {}
+    
+    print(f"    🔤 カテゴリカル変数の処理: {list(categorical_columns)}")
+    
+    for col in categorical_columns:
+        le = LabelEncoder()
+        
+        # 学習データとテストデータを結合してfitし、一貫したエンコーディングを確保
+        combined_values = pd.concat([X_train_clean[col].astype(str), X_val_clean[col].astype(str)])
+        le.fit(combined_values)
+        
+        X_train_clean[col] = le.transform(X_train_clean[col].astype(str))
+        X_val_clean[col] = le.transform(X_val_clean[col].astype(str))
+        
+        label_encoders[col] = le
+    
+    # 数値列のNaN/Inf処理
+    numeric_columns = X_train_clean.select_dtypes(include=[np.number]).columns
+    print(f"    🔢 数値変数のクリーニング: {len(numeric_columns)}列")
+    
+    for col in numeric_columns:
+        # NaN/Inf値をチェック
+        nan_count_train = X_train_clean[col].isna().sum()
+        inf_count_train = np.isinf(X_train_clean[col]).sum()
+        
+        if nan_count_train > 0 or inf_count_train > 0:
+            print(f"        {col}: NaN={nan_count_train}, Inf={inf_count_train}")
+        
+        X_train_clean[col] = X_train_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+        X_val_clean[col] = X_val_clean[col].replace([np.inf, -np.inf], np.nan).fillna(0)
+    
+    return X_train_clean, X_val_clean
+
+# =============================================================================
+# 8. 統計的重み調整関数
 # =============================================================================
 
 def apply_statistical_weights(test_df, feature_names):
@@ -1274,10 +1411,10 @@ def train_weighted_randomforest(X_train, y_train, X_val, y_val, feature_weights)
 # =============================================================================
 
 def main():
-    """メイン実行関数"""
+    """メイン実行関数（期間1-6すべて対応）"""
     
     print("\n" + "="*60)
-    print("🚀 統計的根拠に基づく真のベースライン分析開始")
+    print("🚀 統計的根拠に基づく真のベースライン分析開始（期間1-6）")
     print("="*60)
     
     # 1. データ読み込み
@@ -1329,6 +1466,10 @@ def main():
     
     # train_term_X列の確認
     train_term_columns = [col for col in train_df.columns if col.startswith('train_term_')]
+    
+    # 全期間の結果を格納する辞書
+    all_periods_results = {}
+    
     if len(train_term_columns) > 0:
         print(f"    📋 検出された期間列: {train_term_columns}")
         
@@ -1339,41 +1480,70 @@ def main():
             if term_col in train_df.columns:
                 term_count = train_df[train_df[term_col] == 1].shape[0]
                 term_positive = train_df[train_df[term_col] == 1]['y'].sum() if term_count > 0 else 0
-                print(f"        期間{i}: {term_count}件 (正例: {term_positive}件, {term_positive/term_count*100:.1f}%)")
+                term_rate = term_positive/term_count*100 if term_count > 0 else 0
+                print(f"        期間{i}: {term_count}件 (正例: {term_positive}件, {term_rate:.1f}%)")
         
-        # 期間1で統計的ベースライン分析
-        target_period = 1
-        print(f"\n    🎯 期間{target_period}で統計的ベースライン分析実行")
+        # 期間1-6すべてで統計的ベースライン分析
+        print(f"\n🎯 期間1-6すべてで統計的ベースライン分析実行")
         
-        # 期間1のデータを抽出
-        period_data = train_df[train_df[f'train_term_{target_period}'] == 1].copy()
-        print(f"    期間{target_period}データ: {len(period_data)}件")
-        
-        # 基準年月でソート
-        period_data = period_data.sort_values('基準年月_date')
-        
-        # 8:2の時系列分割（データリーク防止）
-        print(f"    📊 時系列8:2分割（学習:検証）:")
-        split_point = int(len(period_data) * 0.8)
-        
-        train_data = period_data.iloc[:split_point]
-        val_data = period_data.iloc[split_point:]
-        
-        print(f"        学習データ: {len(train_data)}件 (正例: {train_data['y'].sum()}件, {train_data['y'].mean():.3f})")
-        print(f"        検証データ: {len(val_data)}件 (正例: {val_data['y'].sum()}件, {val_data['y'].mean():.3f})")
-        
-        # 特徴量とターゲットの分離
-        X_train = train_data[feature_names].copy()
-        y_train = train_data['y'].copy()
-        X_val = val_data[feature_names].copy()
-        y_val = val_data['y'].copy()
-        
-        print(f"        学習期間: {train_data['基準年月'].min()} ～ {train_data['基準年月'].max()}")
-        print(f"        検証期間: {val_data['基準年月'].min()} ～ {val_data['基準年月'].max()}")
+        for target_period in range(1, 7):
+            print(f"\n" + "="*50)
+            print(f"📊 期間{target_period}の統計的ベースライン分析")
+            print("="*50)
+            
+            term_col = f'train_term_{target_period}'
+            if term_col not in train_df.columns:
+                print(f"    ⚠️ {term_col}が見つかりません。スキップします。")
+                continue
+            
+            # 期間データを抽出
+            period_data = train_df[train_df[term_col] == 1].copy()
+            
+            if len(period_data) == 0:
+                print(f"    ⚠️ 期間{target_period}にデータがありません。スキップします。")
+                continue
+            
+            print(f"    期間{target_period}データ: {len(period_data)}件")
+            print(f"    正例比率: {period_data['y'].mean():.3f} ({period_data['y'].sum()}件/{len(period_data)}件)")
+            
+            # 基準年月でソート
+            period_data = period_data.sort_values('基準年月_date')
+            
+            # 8:2の時系列分割（データリーク防止）
+            print(f"    📊 時系列8:2分割（学習:検証）:")
+            split_point = int(len(period_data) * 0.8)
+            
+            if split_point < 100:  # 最小学習データサイズチェック
+                print(f"    ⚠️ 学習データが少なすぎます({split_point}件)。スキップします。")
+                continue
+            
+            train_data = period_data.iloc[:split_point]
+            val_data = period_data.iloc[split_point:]
+            
+            print(f"        学習データ: {len(train_data)}件 (正例: {train_data['y'].sum()}件, {train_data['y'].mean():.3f})")
+            print(f"        検証データ: {len(val_data)}件 (正例: {val_data['y'].sum()}件, {val_data['y'].mean():.3f})")
+            
+            # 特徴量とターゲットの分離
+            X_train = train_data[feature_names].copy()
+            y_train = train_data['y'].copy()
+            X_val = val_data[feature_names].copy()
+            y_val = val_data['y'].copy()
+            
+            print(f"        学習期間: {train_data['基準年月'].min()} ～ {train_data['基準年月'].max()}")
+            print(f"        検証期間: {val_data['基準年月'].min()} ～ {val_data['基準年月'].max()}")
+            
+            # 期間別分析実行
+            period_results = analyze_single_period(
+                X_train, y_train, X_val, y_val, feature_names, target_period
+            )
+            
+            all_periods_results[target_period] = period_results
         
     else:
-        # フォールバック: 2022年ベースの分割
-        print(f"    ⚠️ train_term_列が見つかりません。日付ベース分割を使用")
+        # フォールバック: 期間1のみ日付ベース分割
+        print(f"    ⚠️ train_term_列が見つかりません。期間1として日付ベース分割を使用")
+        
+        target_period = 1
         
         # 2021年までを学習、2022年1-2月を検証
         train_mask = train_df['基準年月_date'] < '2022-01-01'
@@ -1388,249 +1558,163 @@ def main():
         print(f"        検証データ: {len(X_val)}件 (正例: {sum(y_val)}件)")
         print(f"        学習期間: ～2021年12月")
         print(f"        検証期間: 2022年1-2月")
+        
+        # 単一期間分析実行
+        period_results = analyze_single_period(
+            X_train, y_train, X_val, y_val, feature_names, target_period
+        )
+        
+        all_periods_results[target_period] = period_results
     
-    # データリーク防止チェック
-    print(f"\n    🔍 データリーク防止チェック:")
+    # 全期間の結果分析とまとめ
+    print("\n" + "="*80)
+    print("📊 全期間統計的ベースライン分析結果まとめ")
+    print("="*80)
     
-    # ラグ特徴量の検証（未来情報が含まれていないかチェック）
-    lag_features = [col for col in feature_names if '1ヶ月前' in col or '2ヶ月前' in col]
-    if lag_features:
-        print(f"        ラグ特徴量: {len(lag_features)}個")
-        print(f"        ✅ 過去データを使用（データリークなし）")
+    if len(all_periods_results) == 0:
+        print("❌ 分析可能な期間がありませんでした")
+        return None
     
-    # 集約特徴量の検証
-    agg_features = [col for col in feature_names if any(x in col for x in ['平均', '最大', '標準偏差', '累積', '移動'])]
-    if agg_features:
-        print(f"        集約特徴量: {len(agg_features)}個")
-        print(f"        ⚠️ 注意: 顧客別集約は学習期間内のみで計算されている必要があります")
+    # 1. 期間別性能サマリー
+    print(f"\n📈 期間別性能サマリー:")
+    print(f"    {'期間':>4s} | {'ベースライン AUC':>12s} | {'重み調整 AUC':>12s} | {'AUC改善':>8s} | {'F1改善':>8s} | {'データ数':>8s}")
+    print(f"    {'-'*4} | {'-'*12} | {'-'*12} | {'-'*8} | {'-'*8} | {'-'*8}")
     
-    # 交互作用特徴量の確認
-    interaction_features = [col for col in feature_names if '×' in col]
-    if interaction_features:
-        print(f"        交互作用特徴量: {len(interaction_features)}個")
-        print(f"        ✅ 特徴量の組み合わせ効果を捕捉")
+    total_auc_improvement = 0
+    total_f1_improvement = 0
+    successful_periods = 0
     
-    print(f"\n    🏃 最終学習データ: {len(X_train)}件 (正例: {sum(y_train)}件, {y_train.mean():.3f})")
-    print(f"    🎯 最終検証データ: {len(X_val)}件 (正例: {sum(y_val)}件, {y_val.mean():.3f})")
+    for period, results in all_periods_results.items():
+        baseline_auc = results['baseline_metrics']['auc']
+        weighted_auc = results['weighted_metrics']['auc']
+        auc_improvement = results['auc_improvement']
+        f1_improvement = results['f1_improvement']
+        
+        # データ数を取得（近似）
+        data_count = len(results['baseline_metrics']['predictions'])
+        
+        print(f"    {period:4d} | {baseline_auc:12.4f} | {weighted_auc:12.4f} | {auc_improvement:+8.4f} | {f1_improvement:+8.4f} | {data_count:8d}")
+        
+        total_auc_improvement += auc_improvement
+        total_f1_improvement += f1_improvement
+        successful_periods += 1
     
-    # 期間別モデル対応の準備状況
-    if len(train_term_columns) > 0:
-        print(f"\n    📋 期間別モデル準備状況:")
-        print(f"        ✅ 現在: 期間1で統計的ベースライン分析")
-        print(f"        📝 今後: 期間2-6での個別モデル学習可能")
-        print(f"        🎯 各期間で独立した8:2分割を実行")
+    # 2. 全期間平均性能
+    avg_auc_improvement = total_auc_improvement / successful_periods if successful_periods > 0 else 0
+    avg_f1_improvement = total_f1_improvement / successful_periods if successful_periods > 0 else 0
+    
+    print(f"\n📊 全期間平均改善:")
+    print(f"    成功期間数: {successful_periods}/6")
+    print(f"    平均AUC改善: {avg_auc_improvement:+.4f}")
+    print(f"    平均F1改善: {avg_f1_improvement:+.4f}")
+    
+    # 3. 最優秀期間の特定
+    if successful_periods > 0:
+        best_period = max(all_periods_results.keys(), 
+                         key=lambda p: all_periods_results[p]['auc_improvement'])
+        best_results = all_periods_results[best_period]
+        
+        print(f"\n🏆 最優秀期間: 期間{best_period}")
+        print(f"    AUC改善: {best_results['auc_improvement']:+.4f}")
+        print(f"    F1改善: {best_results['f1_improvement']:+.4f}")
+        print(f"    最終AUC: {best_results['weighted_metrics']['auc']:.4f}")
+        print(f"    最終F1: {best_results['weighted_metrics']['f1_score']:.4f}")
+        
+        # 最優秀期間の特徴量TOP5表示
+        best_features = best_results['selected_features'][:5]
+        print(f"    主要特徴量: {', '.join(best_features)}")
+    
+    # 4. 共通重要特徴量の分析
+    print(f"\n🔍 共通重要特徴量分析:")
+    
+    # 各期間で選択された特徴量を集計
+    feature_frequency = {}
+    for period, results in all_periods_results.items():
+        for feature in results['selected_features']:
+            feature_frequency[feature] = feature_frequency.get(feature, 0) + 1
+    
+    # 複数期間で選択された特徴量
+    common_features = {feature: freq for feature, freq in feature_frequency.items() 
+                      if freq >= min(2, successful_periods)}
+    
+    if common_features:
+        sorted_common = sorted(common_features.items(), key=lambda x: x[1], reverse=True)
+        print(f"    複数期間共通特徴量 (TOP 10):")
+        for i, (feature, freq) in enumerate(sorted_common[:10]):
+            print(f"        {i+1:2d}. {feature:30s}: {freq}/{successful_periods}期間")
     else:
-        print(f"\n    📋 日付ベース分割:")
-        print(f"        ✅ 現在: 時系列考慮分割実行")
-        print(f"        ⚠️ 期間別モデルには対応していません")
+        print(f"    複数期間共通特徴量: なし（期間固有の特徴量が重要）")
     
-    # データクリーニング
-    print("\n🧹 データクリーニング...")
+    # 5. 全体的評価と推奨事項
+    print(f"\n🎯 全体評価:")
     
-    # カテゴリカル変数の処理
-    categorical_columns = X_train.select_dtypes(include=['object']).columns
-    label_encoders = {}
-    
-    print(f"    🔤 カテゴリカル変数の処理: {list(categorical_columns)}")
-    
-    for col in categorical_columns:
-        print(f"        処理中: {col}")
-        le = LabelEncoder()
-        
-        # 学習データとテストデータを結合してfitし、一貫したエンコーディングを確保
-        combined_values = pd.concat([X_train[col].astype(str), X_val[col].astype(str)])
-        le.fit(combined_values)
-        
-        X_train[col] = le.transform(X_train[col].astype(str))
-        X_val[col] = le.transform(X_val[col].astype(str))
-        
-        label_encoders[col] = le
-    
-    # 数値列のNaN/Inf処理
-    numeric_columns = X_train.select_dtypes(include=[np.number]).columns
-    print(f"    🔢 数値変数のクリーニング: {len(numeric_columns)}列")
-    
-    for col in numeric_columns:
-        # NaN/Inf値をチェック
-        nan_count_train = X_train[col].isna().sum()
-        inf_count_train = np.isinf(X_train[col]).sum()
-        
-        if nan_count_train > 0 or inf_count_train > 0:
-            print(f"        {col}: NaN={nan_count_train}, Inf={inf_count_train}")
-        
-        X_train[col] = X_train[col].replace([np.inf, -np.inf], np.nan).fillna(0)
-        X_val[col] = X_val[col].replace([np.inf, -np.inf], np.nan).fillna(0)
-    
-    # 最終確認
-    print(f"    📊 最終データ型確認:")
-    print(f"        学習データ: {X_train.dtypes.value_counts().to_dict()}")
-    print(f"        検証データ: {X_val.dtypes.value_counts().to_dict()}")
-    
-    print(f"    ✅ クリーニング完了: 学習{X_train.shape}, 検証{X_val.shape}")
-    
-    # 4. 純粋RandomForest学習
-    model, metrics = train_pure_randomforest(X_train, y_train, X_val, y_val, feature_names)
-    
-    # 5. 特徴量重要度分析
-    importance_analysis = analyze_feature_importance(
-        model, feature_names, X_val, y_val, metrics['predictions']
-    )
-    
-    # 6. 統計的有意性検定
-    statistical_tests = perform_statistical_tests(
-        X_val, y_val, metrics['predictions'], feature_names
-    )
-    
-    # 7. 特徴量選択（統計的根拠ベース）
-    print("\n" + "="*60)
-    print("🎯 統計的根拠による特徴量選択")
-    print("="*60)
-    
-    selected_features, feature_scores_df = select_optimal_features(
-        statistical_tests, model.feature_importances_, feature_names, top_n=35
-    )
-    
-    # 8. 選択された特徴量での再学習
-    print("\n" + "="*60)
-    print("🚀 選択特徴量でのモデル再学習")
-    print("="*60)
-    
-    print(f"    📊 特徴量削減: {len(feature_names)}個 → {len(selected_features)}個")
-    print(f"    ⚡ 処理速度向上期待: {len(selected_features)/len(feature_names)*100:.1f}%の計算量")
-    
-    # 選択された特徴量のみでデータセット再構築
-    X_train_selected = X_train[selected_features].copy()
-    X_val_selected = X_val[selected_features].copy()
-    
-    print(f"    🔄 選択特徴量でモデル学習中...")
-    
-    # 再学習
-    selected_model, selected_metrics = train_pure_randomforest(
-        X_train_selected, y_train, X_val_selected, y_val, selected_features
-    )
-    
-    # 9. 統計的重み調整による改善
-    print("\n" + "="*60)
-    print("🚀 統計的重み調整による性能改善")
-    print("="*60)
-    
-    # 重み計算（選択された特徴量で）
-    feature_weights = apply_statistical_weights(statistical_tests, selected_features)
-    
-    # 重み調整モデル学習（選択された特徴量で）
-    weighted_model, weighted_metrics = train_weighted_randomforest(
-        X_train_selected, y_train, X_val_selected, y_val, feature_weights
-    )
-    
-    # 10. 3段階性能比較
-    print("\n" + "="*60)
-    print("📈 ベースライン vs 特徴量選択 vs 重み調整 性能比較")
-    print("="*60)
-    
-    print(f"    {'指標':12s} | {'ベースライン':>10s} | {'特徴量選択':>10s} | {'重み調整':>10s} | {'最終改善':>8s}")
-    print(f"    {'-'*12} | {'-'*10} | {'-'*10} | {'-'*10} | {'-'*8}")
-    
-    metrics_list = ['auc', 'f1_score', 'precision', 'recall', 'probability_separation']
-    metric_names = ['AUC', 'F1-Score', 'Precision', 'Recall', '確率分離度']
-    
-    for metric, name in zip(metrics_list, metric_names):
-        baseline_val = metrics[metric]
-        selected_val = selected_metrics[metric]
-        weighted_val = weighted_metrics[metric]
-        final_improvement = weighted_val - baseline_val
-        improvement_str = f"+{final_improvement:.4f}" if final_improvement >= 0 else f"{final_improvement:.4f}"
-        
-        print(f"    {name:12s} | {baseline_val:10.4f} | {selected_val:10.4f} | {weighted_val:10.4f} | {improvement_str:>8s}")
-    
-    # 処理速度の改善
-    speed_improvement = (1 - len(selected_features)/len(feature_names)) * 100
-    print(f"\n    ⚡ 処理速度改善: 特徴量{speed_improvement:.1f}%削減により大幅高速化")
-    
-    # 11. 最終サマリー
-    print("\n" + "="*60)
-    print("📋 最適化完了サマリー")
-    print("="*60)
-    
-    print("\n🎯 ベースライン性能 (81特徴量):")
-    print(f"    AUC: {metrics['auc']:.4f}")
-    print(f"    F1-Score: {metrics['f1_score']:.4f}")
-    print(f"    確率分離度: {metrics['probability_separation']:.4f}")
-    
-    print(f"\n🎯 特徴量選択後性能 ({len(selected_features)}特徴量):")
-    selection_auc_improvement = selected_metrics['auc'] - metrics['auc']
-    print(f"    AUC: {selected_metrics['auc']:.4f} (改善: {selection_auc_improvement:+.4f})")
-    print(f"    F1-Score: {selected_metrics['f1_score']:.4f}")
-    print(f"    確率分離度: {selected_metrics['probability_separation']:.4f}")
-    
-    print(f"\n🚀 最終最適化性能 (選択特徴量+重み調整):")
-    final_auc_improvement = weighted_metrics['auc'] - metrics['auc']
-    final_f1_improvement = weighted_metrics['f1_score'] - metrics['f1_score']
-    final_prob_improvement = weighted_metrics['probability_separation'] - metrics['probability_separation']
-    
-    print(f"    AUC: {weighted_metrics['auc']:.4f} (総改善: {final_auc_improvement:+.4f})")
-    print(f"    F1-Score: {weighted_metrics['f1_score']:.4f} (総改善: {final_f1_improvement:+.4f})")
-    print(f"    確率分離度: {weighted_metrics['probability_separation']:.4f} (総改善: {final_prob_improvement:+.4f})")
-    
-    # 統計的に有意な特徴量数
-    significant_count = sum(
-        (statistical_tests.get('t_significant', pd.Series(False))) | 
-        (statistical_tests.get('u_significant', pd.Series(False)))
-    )
-    
-    print(f"\n📊 特徴量最適化:")
-    print(f"    元特徴量数: {len(feature_names)}個")
-    print(f"    選択特徴量数: {len(selected_features)}個 (削減率: {speed_improvement:.1f}%)")
-    print(f"    統計的有意特徴量: {significant_count}個")
-    print(f"    選択特徴量の有意率: {sum(f in [row['feature'] for _, row in statistical_tests.iterrows() if row.get('t_significant', False) or row.get('u_significant', False)] for f in selected_features)/len(selected_features):.1%}")
-    
-    # 改善評価
-    if final_auc_improvement >= 0.05:
-        print(f"\n🎉 大幅改善達成！ AUC総改善: {final_auc_improvement:+.4f}")
-        print(f"    ✅ 期間2-6への展開を強く推奨")
-        expansion_recommendation = "recommend"
-    elif final_auc_improvement >= 0.02:
-        print(f"\n✅ 有意な改善確認！ AUC総改善: {final_auc_improvement:+.4f}")
-        print(f"    📝 期間2-6展開を検討")
-        expansion_recommendation = "consider"
+    if avg_auc_improvement >= 0.05:
+        overall_grade = "優秀"
+        recommendation = "recommend_gbm"
+        print(f"    評価: {overall_grade} (平均AUC改善 {avg_auc_improvement:+.4f})")
+        print(f"    💡 GBMモデル(LightGBM/XGBoost)での更なる改善を強く推奨")
+        print(f"    🚀 期間別最適パラメータの統合戦略が有効")
+    elif avg_auc_improvement >= 0.02:
+        overall_grade = "良好"
+        recommendation = "consider_gbm"
+        print(f"    評価: {overall_grade} (平均AUC改善 {avg_auc_improvement:+.4f})")
+        print(f"    📝 GBMモデルでの改善検討を推奨")
+        print(f"    🔧 期間別特性を活かした最適化が必要")
+    elif avg_auc_improvement >= 0.00:
+        overall_grade = "標準"
+        recommendation = "need_more_work"
+        print(f"    評価: {overall_grade} (平均AUC改善 {avg_auc_improvement:+.4f})")
+        print(f"    ⚠️ 限定的改善。追加的特徴量エンジニアリングが必要")
+        print(f"    🔬 より高度な手法の検討が必要")
     else:
-        print(f"\n⚠️ 改善限定的 AUC総改善: {final_auc_improvement:+.4f}")
-        print(f"    🔧 さらなる最適化が必要")
-        expansion_recommendation = "need_more_work"
+        overall_grade = "要改善"
+        recommendation = "reconsider_approach"
+        print(f"    評価: {overall_grade} (平均AUC改善 {avg_auc_improvement:+.4f})")
+        print(f"    🚫 現在のアプローチでは改善困難")
+        print(f"    🔄 根本的なアプローチ見直しが必要")
     
-    print(f"\n🎯 次のステップ:")
-    if expansion_recommendation == "recommend":
-        print("    1. 期間2-6での同様分析実行")
-        print("    2. 全期間アンサンブルモデル構築")
-    elif expansion_recommendation == "consider":
-        print("    1. LightGBM、XGBoostでの重み調整試行")
-        print("    2. 改善確認後、期間2-6展開")
+    # 6. 次期実装推奨事項
+    print(f"\n📋 次期実装推奨事項:")
+    
+    if recommendation == "recommend_gbm":
+        print(f"    1. 🚀 04_gbm_baseline_models.py: 全期間でLightGBM/XGBoost比較")
+        print(f"    2. 🎯 05_optuna_hyperparameter_tuning.py: 期間別最適化")
+        print(f"    3. 📊 期間統合アンサンブルモデル構築")
+        print(f"    4. 💼 ビジネス価値最大化チューニング")
+    elif recommendation == "consider_gbm":
+        print(f"    1. 📝 04_gbm_baseline_models.py: 最優秀期間でのGBM試行")
+        print(f"    2. 🔍 特徴量エンジニアリング強化")
+        print(f"    3. 🎯 改善確認後、全期間展開検討")
+    elif recommendation == "need_more_work":
+        print(f"    1. 🔬 追加特徴量エンジニアリング")
+        print(f"    2. 📈 データ品質向上（外れ値処理等）")
+        print(f"    3. 🎯 期間別特性分析の深化")
+        print(f"    4. 🚀 改善後、GBMモデル試行")
     else:
-        print("    1. 特徴量エンジニアリング追加")
-        print("    2. 他モデルでの重み調整試行")
-        print("    3. 改善後、期間展開検討")
+        print(f"    1. 🔄 根本的アプローチ見直し")
+        print(f"    2. 📊 問題設定・目的変数の再検討")
+        print(f"    3. 🔍 データ理解の深化")
+        print(f"    4. 💡 外部データ統合検討")
     
-    print("\n✅ 統計的ベースライン分析完了！")
+    print(f"\n✅ 全期間統計的ベースライン分析完了！")
+    print(f"📈 成功期間: {successful_periods}/6")
+    print(f"🎯 推奨次ステップ: {recommendation}")
     
     return {
-        'baseline_model': model,
-        'selected_model': selected_model,
-        'weighted_model': weighted_model,
-        'baseline_metrics': metrics,
-        'selected_metrics': selected_metrics,
-        'weighted_metrics': weighted_metrics,
-        'original_features': feature_names,
-        'selected_features': selected_features,
-        'feature_weights': feature_weights,
-        'feature_scores': feature_scores_df,
-        'importance_analysis': importance_analysis,
-        'statistical_tests': statistical_tests,
-        'final_improvement': final_auc_improvement,
-        'speed_improvement': speed_improvement,
-        'expansion_recommendation': expansion_recommendation
+        'all_periods_results': all_periods_results,
+        'successful_periods': successful_periods,
+        'avg_auc_improvement': avg_auc_improvement,
+        'avg_f1_improvement': avg_f1_improvement,
+        'best_period': best_period if successful_periods > 0 else None,
+        'best_results': best_results if successful_periods > 0 else None,
+        'common_features': common_features,
+        'overall_grade': overall_grade,
+        'recommendation': recommendation,
+        'feature_names': feature_names
     }
 
 # =============================================================================
-# 7. 実行
+# 9. 実行
 # =============================================================================
 
 if __name__ == "__main__":

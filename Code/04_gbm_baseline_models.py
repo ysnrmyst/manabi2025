@@ -95,14 +95,8 @@ def load_optimized_data():
     
     print("\n📂 最適化済みデータの読み込み...")
     
-    # 03_baseline_model.pyのメイン関数を実行して結果を取得
-    import sys
-    sys.path.append('/content/drive/MyDrive/MDXQ')
-    
     try:
-        # 03_baseline_model.pyから必要な関数をインポート
-        from Code.baseline_model_03 import load_and_prepare_data, create_features, create_contextual_features
-        
+        # 同じNotebook内の03_baseline_model.pyの関数を直接活用
         print("    📋 03_baseline_model.pyの関数を活用...")
         
         # データ読み込み
@@ -125,7 +119,7 @@ def load_optimized_data():
         return train_df, feature_names
         
     except Exception as e:
-        print(f"    ⚠️ インポートエラー: {e}")
+        print(f"    ⚠️ 関数実行エラー: {e}")
         print("    📂 直接データ読み込みにフォールバック...")
         
         # フォールバック: 直接データ読み込み
