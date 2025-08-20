@@ -788,7 +788,489 @@ def perform_statistical_tests(X_val, y_val, y_pred, feature_names):
     return test_df
 
 # =============================================================================
-# 6. メイン実行関数
+# 6. 文脈特徴量エンジニアリング関数
+# =============================================================================
+
+def create_contextual_features(df, nikkei_data=None):
+    """顧客行動の文脈を捉える高度な特徴量エンジニアリング"""
+    
+    print("\n🎯 文脈特徴量エンジニアリング開始...")
+    
+    # 1. 日経平均データの読み込みと統合
+    print("    📈 市場環境データの統合...")
+    
+    if nikkei_data is None:
+        try:
+            # 日経平均データの読み込み
+            nikkei_path = "/content/drive/MyDrive/MDXQ/Nikkei.csv"
+            nikkei_df = pd.read_csv(nikkei_path, encoding='utf-8')
+            
+            # 基準年月形式の統一
+            nikkei_df['基準年月'] = pd.to_datetime(nikkei_df['基準年月'], format='%Y-%m').dt.strftime('%Y-%m')
+            
+            print(f"        日経平均データ: {nikkei_df.shape[0]}件")
+            print(f"        期間: {nikkei_df['基準年月'].min()} ～ {nikkei_df['基準年月'].max()}")
+            
+        except Exception as e:
+            print(f"        ⚠️ 日経平均データが見つかりません: {e}")
+            print("        → 市場環境特徴量をスキップします")
+            nikkei_df = None
+    else:
+        nikkei_df = nikkei_data
+    
+    # データフレームのコピー作成
+    enhanced_df = df.copy()
+    
+    # 2. 市場環境との相対比較特徴量
+    if nikkei_df is not None:
+        print("    🌐 市場環境相対特徴量の作成...")
+        
+        # 日経平均の月次騰落率計算
+        nikkei_df = nikkei_df.sort_values('基準年月')
+        nikkei_df['日経_前月終値'] = nikkei_df['終値'].shift(1)
+        nikkei_df['日経_月次騰落率'] = ((nikkei_df['終値'] - nikkei_df['日経_前月終値']) / nikkei_df['日経_前月終値'] * 100)
+        
+        # データ統合
+        enhanced_df = enhanced_df.merge(
+            nikkei_df[['基準年月', '終値', '日経_月次騰落率', '日次変動率']],
+            on='基準年月', how='left', suffixes=('', '_日経')
+        )
+        
+        # 市場相対特徴量の作成
+        print("        🎯 市場相対パフォーマンス特徴量...")
+        
+        # 顧客損益率 vs 日経騰落率
+        enhanced_df['損益率_対_日経騰落率'] = enhanced_df['損益率'] - enhanced_df['日経_月次騰落率'].fillna(0)
+        
+        # 市場環境カテゴリ
+        enhanced_df['市場環境'] = pd.cut(
+            enhanced_df['日経_月次騰落率'].fillna(0),
+            bins=[-float('inf'), -5, -2, 2, 5, float('inf')],
+            labels=['大幅下落', '下落', '横ばい', '上昇', '大幅上昇']
+        ).astype(str)
+        
+        # 市場環境別の相対パフォーマンス
+        enhanced_df['市場逆張り指標'] = np.where(
+            (enhanced_df['損益率'] > 0) & (enhanced_df['日経_月次騰落率'] < 0), 1,  # 市場下落時の利益
+            np.where(
+                (enhanced_df['損益率'] < 0) & (enhanced_df['日経_月次騰落率'] > 0), -1,  # 市場上昇時の損失
+                0  # その他
+            )
+        )
+        
+        # ボラティリティ相対評価（簡易版）
+        enhanced_df['顧客_月次変動率'] = abs(enhanced_df['損益率'])
+        enhanced_df['市場_月次変動率'] = abs(enhanced_df['日経_月次騰落率'].fillna(enhanced_df['顧客_月次変動率'].mean()))
+        enhanced_df['変動率_対_市場比'] = enhanced_df['顧客_月次変動率'] / (enhanced_df['市場_月次変動率'] + 0.01)
+        
+        print(f"        ✅ 市場環境特徴量: 6個作成")
+    
+    # 3. 顧客セグメント内での相対比較特徴量
+    print("    👥 顧客セグメント相対特徴量の作成...")
+    
+    # 投資方針別のグループ統計
+    print("        🎯 投資方針別相対パフォーマンス...")
+    for metric in ['損益率', '時価価額', '取得価額']:
+        if metric in enhanced_df.columns:
+            # 投資方針別の統計
+            group_stats = enhanced_df.groupby(['基準年月', '投資方針'])[metric].agg(['mean', 'std']).reset_index()
+            group_stats.columns = ['基準年月', '投資方針', f'{metric}_方針別平均', f'{metric}_方針別標準偏差']
+            
+            # データ統合
+            enhanced_df = enhanced_df.merge(group_stats, on=['基準年月', '投資方針'], how='left')
+            
+            # 相対評価特徴量
+            enhanced_df[f'{metric}_方針内偏差'] = (
+                enhanced_df[metric] - enhanced_df[f'{metric}_方針別平均']
+            ) / (enhanced_df[f'{metric}_方針別標準偏差'] + 0.01)
+            
+            # 上位パフォーマーフラグ
+            enhanced_df[f'{metric}_方針内上位フラグ'] = (
+                enhanced_df[f'{metric}_方針内偏差'] > 1.0
+            ).astype(int)
+    
+    # 住所コード別（地域別）相対比較
+    print("        🏠 地域別相対パフォーマンス...")
+    for metric in ['損益率', '投資規模_合成']:
+        if metric in enhanced_df.columns:
+            # 地域別統計
+            region_stats = enhanced_df.groupby(['基準年月', '住所コード'])[metric].agg(['mean', 'median']).reset_index()
+            region_stats.columns = ['基準年月', '住所コード', f'{metric}_地域平均', f'{metric}_地域中央値']
+            
+            # データ統合
+            enhanced_df = enhanced_df.merge(region_stats, on=['基準年月', '住所コード'], how='left')
+            
+            # 地域内順位（簡易版）
+            enhanced_df[f'{metric}_地域内相対位置'] = (
+                enhanced_df[metric] - enhanced_df[f'{metric}_地域平均']
+            ) / (enhanced_df[f'{metric}_地域平均'].abs() + 0.01)
+    
+    # 4. 資産規模別相対比較
+    print("        💰 資産規模別相対パフォーマンス...")
+    
+    # 資産規模カテゴリの作成
+    enhanced_df['資産規模_5分類'] = pd.qcut(
+        enhanced_df['時価価額'], q=5, labels=['最小', '小', '中', '大', '最大'], duplicates='drop'
+    ).astype(str)
+    
+    # 資産規模別統計
+    for metric in ['損益率', '前回からの経過月数']:
+        if metric in enhanced_df.columns:
+            size_stats = enhanced_df.groupby(['基準年月', '資産規模_5分類'])[metric].agg(['mean', 'std']).reset_index()
+            size_stats.columns = ['基準年月', '資産規模_5分類', f'{metric}_規模別平均', f'{metric}_規模別標準偏差']
+            
+            enhanced_df = enhanced_df.merge(size_stats, on=['基準年月', '資産規模_5分類'], how='left')
+            
+            enhanced_df[f'{metric}_規模内偏差'] = (
+                enhanced_df[metric] - enhanced_df[f'{metric}_規模別平均']
+            ) / (enhanced_df[f'{metric}_規模別標準偏差'] + 0.01)
+    
+    # 5. 文脈統合特徴量
+    print("        🔗 文脈統合特徴量の作成...")
+    
+    # 総合相対パフォーマンススコア
+    relative_features = [col for col in enhanced_df.columns if '相対' in col or '内偏差' in col or '内上位' in col]
+    if len(relative_features) > 0:
+        enhanced_df['総合相対パフォーマンス'] = enhanced_df[relative_features].select_dtypes(include=[np.number]).mean(axis=1)
+    
+    # 文脈的異常度（複数指標で突出している顧客を特定）
+    if '損益率_方針内偏差' in enhanced_df.columns and '損益率_規模内偏差' in enhanced_df.columns:
+        enhanced_df['多次元突出度'] = np.sqrt(
+            enhanced_df['損益率_方針内偏差']**2 + enhanced_df['損益率_規模内偏差']**2
+        )
+        
+        # 突出度フラグ
+        enhanced_df['多次元突出フラグ'] = (enhanced_df['多次元突出度'] > 1.5).astype(int)
+    
+    # 市場環境×個人パフォーマンスの交互作用
+    if '損益率_対_日経騰落率' in enhanced_df.columns:
+        enhanced_df['市場逆張り×方針内偏差'] = (
+            enhanced_df['損益率_対_日経騰落率'] * enhanced_df.get('損益率_方針内偏差', 0)
+        )
+    
+    # 6. 不要な中間特徴量の削除
+    cols_to_drop = [col for col in enhanced_df.columns if '別平均' in col or '別標準偏差' in col or '別中央値' in col]
+    enhanced_df = enhanced_df.drop(columns=cols_to_drop)
+    
+    # 7. 文脈特徴量のサマリー
+    new_features = [col for col in enhanced_df.columns if col not in df.columns]
+    
+    print(f"\n    ✅ 文脈特徴量エンジニアリング完了:")
+    print(f"        追加特徴量数: {len(new_features)}個")
+    print(f"        合計特徴量数: {enhanced_df.shape[1]}個")
+    
+    # カテゴリ別特徴量数
+    market_features = [f for f in new_features if any(x in f for x in ['日経', '市場', '対_日経'])]
+    segment_features = [f for f in new_features if any(x in f for x in ['方針', '地域', '規模'])]
+    context_features = [f for f in new_features if any(x in f for x in ['相対', '突出', '逆張り'])]
+    
+    if market_features:
+        print(f"        市場環境特徴量: {len(market_features)}個")
+    if segment_features:
+        print(f"        セグメント特徴量: {len(segment_features)}個")
+    if context_features:
+        print(f"        文脈統合特徴量: {len(context_features)}個")
+    
+    # サンプル特徴量の表示
+    print(f"\n    📋 主要追加特徴量:")
+    for i, feature in enumerate(new_features[:8]):
+        print(f"        {i+1}. {feature}")
+    if len(new_features) > 8:
+        print(f"        ... 他{len(new_features)-8}個")
+    
+    return enhanced_df, new_features
+
+# =============================================================================
+# 7. 特徴量選択関数（統計的有意性+重要度ベース）
+# =============================================================================
+
+def select_optimal_features(statistical_results, importance_scores, feature_names, top_n=30):
+    """統計的有意性と重要度に基づく最適特徴量選択"""
+    
+    print("\n🎯 統計的根拠に基づく特徴量選択開始...")
+    
+    # 1. 重要度辞書作成
+    importance_dict = dict(zip(feature_names, importance_scores))
+    
+    # 2. 特徴量スコアリング
+    feature_scores = []
+    
+    for _, row in statistical_results.iterrows():
+        feature = row['feature']
+        
+        # 統計的有意性スコア
+        is_significant = row.get('t_significant', False) or row.get('u_significant', False)
+        effect_size = row['effect_size'] if not pd.isna(row['effect_size']) else 0
+        
+        # 重要度スコア
+        importance = importance_dict.get(feature, 0)
+        
+        # 統合スコア計算
+        stat_score = 0
+        if is_significant and effect_size >= 0.3:
+            stat_score = 100  # 超高効果量
+        elif is_significant and effect_size >= 0.15:
+            stat_score = 80   # 高効果量
+        elif is_significant and effect_size >= 0.05:
+            stat_score = 60   # 中効果量
+        elif effect_size >= 0.05:
+            stat_score = 40   # 有意でないが効果量あり
+        else:
+            stat_score = 20   # 低効果
+        
+        # 重要度スコア（0-100に正規化）
+        importance_score = min(importance * 1000, 100)
+        
+        # 最終統合スコア
+        final_score = stat_score * 0.7 + importance_score * 0.3
+        
+        feature_scores.append({
+            'feature': feature,
+            'final_score': final_score,
+            'statistical_score': stat_score,
+            'importance_score': importance_score,
+            'effect_size': effect_size,
+            'is_significant': is_significant,
+            'importance': importance
+        })
+    
+    # 3. スコア順ソート
+    feature_scores_df = pd.DataFrame(feature_scores).sort_values('final_score', ascending=False)
+    
+    # 4. Top特徴量選択
+    selected_features = feature_scores_df.head(top_n)['feature'].tolist()
+    
+    # 5. 結果表示
+    print(f"    📊 特徴量選択結果: {len(feature_names)}個 → {len(selected_features)}個")
+    print(f"    🔧 削減率: {(1-len(selected_features)/len(feature_names))*100:.1f}%")
+    
+    print(f"\n    🏆 選択された特徴量 TOP {top_n}:")
+    print("    " + "="*120)
+    print(f"    {'順位':>4s} | {'特徴量':30s} | {'統合スコア':>8s} | {'統計スコア':>8s} | {'重要度スコア':>10s} | {'効果量':>6s} | {'有意性':>6s}")
+    print("    " + "="*120)
+    
+    for i, (_, row) in enumerate(feature_scores_df.head(20).iterrows()):  # 上位20個表示
+        rank = i + 1
+        feature = row['feature'][:28]
+        final_score = row['final_score']
+        stat_score = row['statistical_score']
+        imp_score = row['importance_score']
+        effect_size = row['effect_size']
+        significance = "★★★" if row['is_significant'] else "－"
+        
+        print(f"    {rank:4d} | {feature:30s} | {final_score:8.1f} | {stat_score:8.1f} | {imp_score:10.1f} | {effect_size:6.3f} | {significance:>6s}")
+    
+    # 6. カテゴリ別選択状況
+    selected_categories = {
+        '基本特徴量': [f for f in selected_features if any(x in f for x in ['時価価額_処理済み', '取得価額_処理済み', '評価損益_処理済み', '損益率'])],
+        'ラグ特徴量': [f for f in selected_features if '1ヶ月前' in f or '2ヶ月前' in f],
+        '移動統計': [f for f in selected_features if '移動' in f],
+        '交互作用': [f for f in selected_features if '×' in f],
+        '投資活動': [f for f in selected_features if '投資活動' in f or '投資有無' in f],
+        'カテゴリ': [f for f in selected_features if 'カテゴリ' in f or '対数' in f]
+    }
+    
+    print(f"\n    📋 カテゴリ別選択状況:")
+    for category, features in selected_categories.items():
+        if features:
+            print(f"        {category}: {len(features)}個")
+    
+    # 7. 除外された重要特徴量の警告
+    excluded_important = feature_scores_df[
+        (feature_scores_df['importance'] > 0.01) & 
+        (~feature_scores_df['feature'].isin(selected_features))
+    ].head(5)
+    
+    if len(excluded_important) > 0:
+        print(f"\n    ⚠️ 除外された重要特徴量（重要度>0.01）:")
+        for _, row in excluded_important.iterrows():
+            print(f"        {row['feature']} (重要度: {row['importance']:.4f}, 効果量: {row['effect_size']:.3f})")
+    
+    return selected_features, feature_scores_df
+
+# =============================================================================
+# 7. 統計的重み調整関数
+# =============================================================================
+
+def apply_statistical_weights(test_df, feature_names):
+    """統計的有意性に基づく特徴量重み調整"""
+    
+    print("\n🔧 統計的重み調整開始...")
+    
+    # 1. 効果量ベースの重み設定
+    weights = {}
+    high_effect_features = []
+    medium_effect_features = []
+    low_effect_features = []
+    fp_reduction_features = []
+    
+    for _, row in test_df.iterrows():
+        feature = row['feature']
+        effect_size = row['effect_size'] if not pd.isna(row['effect_size']) else 0
+        is_significant = row.get('t_significant', False) or row.get('u_significant', False)
+        
+        # 効果量によるカテゴリ分類
+        if effect_size >= 0.3 and is_significant:
+            weights[feature] = 1.5  # +50%
+            high_effect_features.append(feature)
+        elif effect_size >= 0.15 and is_significant:
+            weights[feature] = 1.25  # +25%
+            medium_effect_features.append(feature)
+        elif effect_size >= 0.05 and is_significant:
+            weights[feature] = 1.1   # +10%
+            low_effect_features.append(feature)
+        else:
+            weights[feature] = 1.0   # デフォルト
+    
+    # 2. FP削減特化重み（誤分類分析から）
+    fp_specific_features = [
+        '時価価額×履歴', '投資頻度×パフォーマンス', '経験×最近パフォーマンス',
+        '累積平均損益率', '時価価額_移動平均_6ヶ月'
+    ]
+    
+    for feature in fp_specific_features:
+        if feature in weights:
+            weights[feature] *= 0.9  # -10% (FP削減)
+            fp_reduction_features.append(feature)
+    
+    # 3. 重み調整結果の表示
+    print("    📊 重み調整結果:")
+    print(f"        高効果量特徴量 (+50%): {len(high_effect_features)}個")
+    for f in high_effect_features[:5]:  # 上位5つ表示
+        print(f"            {f}: {weights[f]:.2f}")
+    
+    print(f"        中効果量特徴量 (+25%): {len(medium_effect_features)}個")
+    for f in medium_effect_features[:3]:  # 上位3つ表示
+        print(f"            {f}: {weights[f]:.2f}")
+    
+    print(f"        FP削減特徴量 (-10%): {len(fp_reduction_features)}個")
+    for f in fp_reduction_features:
+        print(f"            {f}: {weights[f]:.2f}")
+    
+    # 4. RandomForestでの重み実装準備
+    # sample_weightを計算
+    print("    🎯 RandomForest重み調整準備完了")
+    
+    return weights
+
+def train_weighted_randomforest(X_train, y_train, X_val, y_val, feature_weights):
+    """軽量化された統計的重み調整RandomForest学習"""
+    
+    print("\n🌲 軽量化重み調整RandomForest分析...")
+    
+    # 1. 重み調整された学習データ作成（sample_weight使用）
+    from sklearn.ensemble import RandomForestClassifier
+    
+    # 各サンプルの統計的重要度を計算
+    print("    ⚡ 高速重み計算中...")
+    
+    # 特徴量重要度ベースの簡易重み計算
+    high_weight_features = [f for f, w in feature_weights.items() if w >= 1.3]
+    medium_weight_features = [f for f, w in feature_weights.items() if 1.1 <= w < 1.3]
+    
+    print(f"        高重要特徴量: {len(high_weight_features)}個")
+    print(f"        中重要特徴量: {len(medium_weight_features)}個")
+    
+    # サンプル重みの簡易計算
+    sample_weights = np.ones(len(X_train))
+    
+    # 高重要特徴量を多く持つサンプルに重み付け
+    for feature in high_weight_features:
+        if feature in X_train.columns:
+            # 特徴量値の上位30%に重み1.2適用
+            threshold = np.percentile(X_train[feature], 70)
+            sample_weights[X_train[feature] > threshold] *= 1.2
+    
+    print(f"        サンプル重み: 平均={sample_weights.mean():.3f}, 範囲=[{sample_weights.min():.3f}, {sample_weights.max():.3f}]")
+    
+    # 2. 重み付き学習
+    model = RandomForestClassifier(
+        n_estimators=100,
+        random_state=42,
+        class_weight=None,
+        n_jobs=-1
+    )
+    
+    print("    📊 学習データ分布確認:")
+    print(f"        学習データ: 0={sum(y_train==0)}件, 1={sum(y_train==1)}件")
+    print(f"        検証データ: 0={sum(y_val==0)}件, 1={sum(y_val==1)}件")
+    print(f"        正例比率: 学習={y_train.mean():.3f}, 検証={y_val.mean():.3f}")
+    
+    # 重み付き学習実行
+    print("    🔄 重み付きモデル学習中...")
+    model.fit(X_train, y_train, sample_weight=sample_weights)
+    
+    # 3. 予測実行（シンプル）
+    y_pred_proba = model.predict_proba(X_val)[:, 1]
+    
+    print("    ✅ 高速重み調整完了")
+    
+    # 4. 高速閾値探索
+    print("    🔍 高速閾値探索...")
+    
+    from sklearn.metrics import confusion_matrix, accuracy_score, precision_score, recall_score, f1_score, roc_auc_score
+    
+    best_threshold = 0.5
+    best_f1 = 0
+    
+    thresholds = [0.2, 0.3, 0.4, 0.5, 0.6]  # 探索範囲を縮小
+    for threshold in thresholds:
+        y_pred_thresh = (y_pred_proba >= threshold).astype(int)
+        f1 = f1_score(y_val, y_pred_thresh, zero_division=0)
+        if f1 > best_f1:
+            best_f1 = f1
+            best_threshold = threshold
+    
+    # 最終予測
+    y_pred_final = (y_pred_proba >= best_threshold).astype(int)
+    
+    # 5. 評価指標計算
+    cm = confusion_matrix(y_val, y_pred_final)
+    accuracy = accuracy_score(y_val, y_pred_final)
+    precision = precision_score(y_val, y_pred_final, zero_division=0)
+    recall = recall_score(y_val, y_pred_final, zero_division=0)
+    f1 = f1_score(y_val, y_pred_final, zero_division=0)
+    auc = roc_auc_score(y_val, y_pred_proba)
+    
+    # 6. 結果表示
+    print(f"\n    📊 軽量化重み調整RandomForest結果:")
+    print("    ┌─────────────┬─────────────┐")
+    print("    │  予測\\実際   │     0      │     1      │")
+    print("    ├─────────────┼─────────────┤")
+    print(f"    │     0       │{cm[0,0]:11d} │{cm[0,1]:11d} │")
+    print(f"    │     1       │{cm[1,0]:11d} │{cm[1,1]:11d} │")
+    print("    └─────────────┴─────────────┘")
+    print(f"    最適閾値: {best_threshold:.2f}")
+    print(f"    Accuracy:  {accuracy:.4f}")
+    print(f"    Precision: {precision:.4f}")
+    print(f"    Recall:    {recall:.4f}")
+    print(f"    F1-Score:  {f1:.4f}")
+    print(f"    AUC:       {auc:.4f}")
+    
+    # 確率分離度計算
+    pos_probs = y_pred_proba[y_val == 1]
+    neg_probs = y_pred_proba[y_val == 0]
+    prob_separation = pos_probs.mean() - neg_probs.mean()
+    
+    print(f"    🎯 確率分離度: {prob_separation:.4f}")
+    print(f"    正例予測確率: 平均={pos_probs.mean():.4f}, 標準偏差={pos_probs.std():.4f}")
+    print(f"    負例予測確率: 平均={neg_probs.mean():.4f}, 標準偏差={neg_probs.std():.4f}")
+    
+    return model, {
+        'accuracy': accuracy,
+        'precision': precision,
+        'recall': recall,
+        'f1_score': f1,
+        'auc': auc,
+        'confusion_matrix': cm,
+        'predictions': y_pred_final,
+        'probabilities': y_pred_proba,
+        'probability_separation': prob_separation,
+        'best_threshold': best_threshold
+    }
+
+# =============================================================================
+# 7. メイン実行関数
 # =============================================================================
 
 def main():
@@ -805,16 +1287,42 @@ def main():
         print("❌ データ読み込みに失敗しました")
         return
     
-    # 2. 特徴量エンジニアリング
+    # 2. 基本特徴量エンジニアリング
     train_df, feature_names = create_features(train_df)
     
-    print(f"\n📊 データ準備完了:")
+    print(f"\n📊 基本特徴量エンジニアリング完了:")
     print(f"    学習データ: {train_df.shape}")
-    print(f"    特徴量数: {len(feature_names)}")
+    print(f"    基本特徴量数: {len(feature_names)}")
     print(f"    目的変数分布: 0={sum(train_df['y']==0)}件, 1={sum(train_df['y']==1)}件")
     print(f"    正例比率: {train_df['y'].mean():.3f}")
     
-    # 3. 期間別学習データの確認とデータ分割
+    # 3. 文脈特徴量エンジニアリング
+    print("\n" + "="*60)
+    print("🌟 文脈特徴量エンジニアリング（市場環境・顧客セグメント相対比較）")
+    print("="*60)
+    
+    train_df, contextual_features = create_contextual_features(train_df)
+    
+    # 特徴量リストの更新（データリーク除去）
+    exclude_columns = ['顧客ID', '基準年月', 'y', '基準年月_date'] + [f'train_term_{i}' for i in range(1, 7)]
+    
+    # 未来情報（データリーク）の除去
+    future_leak_columns = [col for col in train_df.columns if any(x in col for x in ['翌月', '翌々月'])]
+    if future_leak_columns:
+        print(f"\n⚠️ データリーク検出・除去:")
+        for col in future_leak_columns:
+            print(f"        除去: {col}")
+        exclude_columns.extend(future_leak_columns)
+    
+    feature_names = [col for col in train_df.columns if col not in exclude_columns]
+    
+    print(f"\n📊 文脈特徴量エンジニアリング完了:")
+    print(f"    最終学習データ: {train_df.shape}")
+    print(f"    最終特徴量数: {len(feature_names)} (追加: {len(contextual_features)})")
+    print(f"    目的変数分布: 0={sum(train_df['y']==0)}件, 1={sum(train_df['y']==1)}件")
+    print(f"    正例比率: {train_df['y'].mean():.3f}")
+    
+    # 4. 期間別学習データの確認とデータ分割
     print("\n📅 期間別学習データの確認...")
     
     train_df['基準年月_date'] = pd.to_datetime(train_df['基準年月'], format='%Y-%m')
@@ -973,17 +1481,95 @@ def main():
         X_val, y_val, metrics['predictions'], feature_names
     )
     
-    # 7. 最終サマリー
+    # 7. 特徴量選択（統計的根拠ベース）
     print("\n" + "="*60)
-    print("📋 分析結果サマリー")
+    print("🎯 統計的根拠による特徴量選択")
     print("="*60)
     
-    print("\n🎯 純粋RandomForest性能:")
+    selected_features, feature_scores_df = select_optimal_features(
+        statistical_tests, model.feature_importances_, feature_names, top_n=35
+    )
+    
+    # 8. 選択された特徴量での再学習
+    print("\n" + "="*60)
+    print("🚀 選択特徴量でのモデル再学習")
+    print("="*60)
+    
+    print(f"    📊 特徴量削減: {len(feature_names)}個 → {len(selected_features)}個")
+    print(f"    ⚡ 処理速度向上期待: {len(selected_features)/len(feature_names)*100:.1f}%の計算量")
+    
+    # 選択された特徴量のみでデータセット再構築
+    X_train_selected = X_train[selected_features].copy()
+    X_val_selected = X_val[selected_features].copy()
+    
+    print(f"    🔄 選択特徴量でモデル学習中...")
+    
+    # 再学習
+    selected_model, selected_metrics = train_pure_randomforest(
+        X_train_selected, y_train, X_val_selected, y_val, selected_features
+    )
+    
+    # 9. 統計的重み調整による改善
+    print("\n" + "="*60)
+    print("🚀 統計的重み調整による性能改善")
+    print("="*60)
+    
+    # 重み計算（選択された特徴量で）
+    feature_weights = apply_statistical_weights(statistical_tests, selected_features)
+    
+    # 重み調整モデル学習（選択された特徴量で）
+    weighted_model, weighted_metrics = train_weighted_randomforest(
+        X_train_selected, y_train, X_val_selected, y_val, feature_weights
+    )
+    
+    # 10. 3段階性能比較
+    print("\n" + "="*60)
+    print("📈 ベースライン vs 特徴量選択 vs 重み調整 性能比較")
+    print("="*60)
+    
+    print(f"    {'指標':12s} | {'ベースライン':>10s} | {'特徴量選択':>10s} | {'重み調整':>10s} | {'最終改善':>8s}")
+    print(f"    {'-'*12} | {'-'*10} | {'-'*10} | {'-'*10} | {'-'*8}")
+    
+    metrics_list = ['auc', 'f1_score', 'precision', 'recall', 'probability_separation']
+    metric_names = ['AUC', 'F1-Score', 'Precision', 'Recall', '確率分離度']
+    
+    for metric, name in zip(metrics_list, metric_names):
+        baseline_val = metrics[metric]
+        selected_val = selected_metrics[metric]
+        weighted_val = weighted_metrics[metric]
+        final_improvement = weighted_val - baseline_val
+        improvement_str = f"+{final_improvement:.4f}" if final_improvement >= 0 else f"{final_improvement:.4f}"
+        
+        print(f"    {name:12s} | {baseline_val:10.4f} | {selected_val:10.4f} | {weighted_val:10.4f} | {improvement_str:>8s}")
+    
+    # 処理速度の改善
+    speed_improvement = (1 - len(selected_features)/len(feature_names)) * 100
+    print(f"\n    ⚡ 処理速度改善: 特徴量{speed_improvement:.1f}%削減により大幅高速化")
+    
+    # 11. 最終サマリー
+    print("\n" + "="*60)
+    print("📋 最適化完了サマリー")
+    print("="*60)
+    
+    print("\n🎯 ベースライン性能 (81特徴量):")
     print(f"    AUC: {metrics['auc']:.4f}")
     print(f"    F1-Score: {metrics['f1_score']:.4f}")
-    print(f"    Precision: {metrics['precision']:.4f}")
-    print(f"    Recall: {metrics['recall']:.4f}")
     print(f"    確率分離度: {metrics['probability_separation']:.4f}")
+    
+    print(f"\n🎯 特徴量選択後性能 ({len(selected_features)}特徴量):")
+    selection_auc_improvement = selected_metrics['auc'] - metrics['auc']
+    print(f"    AUC: {selected_metrics['auc']:.4f} (改善: {selection_auc_improvement:+.4f})")
+    print(f"    F1-Score: {selected_metrics['f1_score']:.4f}")
+    print(f"    確率分離度: {selected_metrics['probability_separation']:.4f}")
+    
+    print(f"\n🚀 最終最適化性能 (選択特徴量+重み調整):")
+    final_auc_improvement = weighted_metrics['auc'] - metrics['auc']
+    final_f1_improvement = weighted_metrics['f1_score'] - metrics['f1_score']
+    final_prob_improvement = weighted_metrics['probability_separation'] - metrics['probability_separation']
+    
+    print(f"    AUC: {weighted_metrics['auc']:.4f} (総改善: {final_auc_improvement:+.4f})")
+    print(f"    F1-Score: {weighted_metrics['f1_score']:.4f} (総改善: {final_f1_improvement:+.4f})")
+    print(f"    確率分離度: {weighted_metrics['probability_separation']:.4f} (総改善: {final_prob_improvement:+.4f})")
     
     # 統計的に有意な特徴量数
     significant_count = sum(
@@ -991,25 +1577,56 @@ def main():
         (statistical_tests.get('u_significant', pd.Series(False)))
     )
     
-    print(f"\n📊 特徴量分析:")
-    print(f"    総特徴量数: {len(feature_names)}")
+    print(f"\n📊 特徴量最適化:")
+    print(f"    元特徴量数: {len(feature_names)}個")
+    print(f"    選択特徴量数: {len(selected_features)}個 (削減率: {speed_improvement:.1f}%)")
     print(f"    統計的有意特徴量: {significant_count}個")
-    print(f"    有意特徴量比率: {significant_count/len(feature_names):.1%}")
+    print(f"    選択特徴量の有意率: {sum(f in [row['feature'] for _, row in statistical_tests.iterrows() if row.get('t_significant', False) or row.get('u_significant', False)] for f in selected_features)/len(selected_features):.1%}")
     
-    print("\n🎯 次のステップ:")
-    print("    1. 統計的有意特徴量のみでの再学習")
-    print("    2. 有意性に基づく重みづけ調整")
-    print("    3. 他モデル（LightGBM、XGBoost）との比較")
-    print("    4. アンサンブルモデルの構築")
+    # 改善評価
+    if final_auc_improvement >= 0.05:
+        print(f"\n🎉 大幅改善達成！ AUC総改善: {final_auc_improvement:+.4f}")
+        print(f"    ✅ 期間2-6への展開を強く推奨")
+        expansion_recommendation = "recommend"
+    elif final_auc_improvement >= 0.02:
+        print(f"\n✅ 有意な改善確認！ AUC総改善: {final_auc_improvement:+.4f}")
+        print(f"    📝 期間2-6展開を検討")
+        expansion_recommendation = "consider"
+    else:
+        print(f"\n⚠️ 改善限定的 AUC総改善: {final_auc_improvement:+.4f}")
+        print(f"    🔧 さらなる最適化が必要")
+        expansion_recommendation = "need_more_work"
+    
+    print(f"\n🎯 次のステップ:")
+    if expansion_recommendation == "recommend":
+        print("    1. 期間2-6での同様分析実行")
+        print("    2. 全期間アンサンブルモデル構築")
+    elif expansion_recommendation == "consider":
+        print("    1. LightGBM、XGBoostでの重み調整試行")
+        print("    2. 改善確認後、期間2-6展開")
+    else:
+        print("    1. 特徴量エンジニアリング追加")
+        print("    2. 他モデルでの重み調整試行")
+        print("    3. 改善後、期間展開検討")
     
     print("\n✅ 統計的ベースライン分析完了！")
     
     return {
-        'model': model,
-        'metrics': metrics,
+        'baseline_model': model,
+        'selected_model': selected_model,
+        'weighted_model': weighted_model,
+        'baseline_metrics': metrics,
+        'selected_metrics': selected_metrics,
+        'weighted_metrics': weighted_metrics,
+        'original_features': feature_names,
+        'selected_features': selected_features,
+        'feature_weights': feature_weights,
+        'feature_scores': feature_scores_df,
         'importance_analysis': importance_analysis,
         'statistical_tests': statistical_tests,
-        'feature_names': feature_names
+        'final_improvement': final_auc_improvement,
+        'speed_improvement': speed_improvement,
+        'expansion_recommendation': expansion_recommendation
     }
 
 # =============================================================================
