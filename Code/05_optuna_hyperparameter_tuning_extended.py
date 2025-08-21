@@ -253,11 +253,12 @@ def clean_optimization_data(X_train, X_val):
 def create_short_optuna_study():
     """拡張版Optuna最適化実行"""
     
-    print("\n🚀 void_05完全準拠Optuna最適化開始")
-    print("    ⏰ 予想実行時間: 45-75分")
-    print("    🎯 目標: 200回試行でAUC 0.70+達成 (前回実績: 0.7144)")
+    print("\n🚀 void_05準拠Optuna最適化開始（ランタイム安定版）")
+    print("    ⏰ 予想実行時間: 25-35分")
+    print("    🎯 目標: 100回試行でAUC 0.70+達成 (前回実績: Trial 5で0.7139)")
     print("    🔧 void_05手法: StratifiedKFold + lgb.Dataset + 対数スケール")
     print("    📊 void_05特徴量: 基本5特徴量のみ（生データ重視）")
+    print("    💡 ランタイム対策: 100回試行・30分制限で安定実行")
     
     # データ準備
     train_df, available_features = prepare_optimization_data()
@@ -350,11 +351,11 @@ def create_short_optuna_study():
         pruner=MedianPruner(n_startup_trials=5, n_warmup_steps=3)
     )
     
-    # 拡張版実行（200回試行、60分制限 - void_05準拠）
-    study.optimize(objective_extended, n_trials=200, timeout=3600)
+    # 実用版実行（100回試行、30分制限 - ランタイム安定版）
+    study.optimize(objective_extended, n_trials=100, timeout=1800)
     
     # 結果表示
-    print(f"\n🏆 拡張版Optuna完了!")
+    print(f"\n🏆 ランタイム安定版Optuna完了!")
     print(f"    完了試行数: {len(study.trials)}")
     print(f"    Best Trial: {study.best_trial.number}")
     print(f"    Best AUC: {study.best_value:.6f}")
@@ -383,7 +384,134 @@ def create_short_optuna_study():
         else:
             print(f"    {key}: {value}")
     
-    return study.best_params, study.best_value, success_level
+    # 結果保存
+    save_optuna_results(study, available_features)
+    
+    return study
+
+def save_optuna_results(study, features):
+    """Optuna結果を保存"""
+    
+    print(f"\n💾 Optuna結果保存中...")
+    
+    import pickle
+    import json
+    from datetime import datetime
+    
+    # 保存ディレクトリ作成
+    import os
+    os.makedirs('optuna_results', exist_ok=True)
+    
+    # タイムスタンプ
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    
+    # 1. Study object保存
+    study_path = f'optuna_results/study_{timestamp}.pkl'
+    with open(study_path, 'wb') as f:
+        pickle.dump(study, f)
+    
+    # 2. ベストパラメータ保存（JSON）
+    best_params_path = f'optuna_results/best_params_{timestamp}.json'
+    results_data = {
+        'timestamp': timestamp,
+        'best_trial': study.best_trial.number,
+        'best_auc': study.best_value,
+        'best_params': study.best_params,
+        'n_trials': len(study.trials),
+        'features': features,
+        'method': 'void_05_replication'
+    }
+    
+    with open(best_params_path, 'w', encoding='utf-8') as f:
+        json.dump(results_data, f, indent=2, ensure_ascii=False)
+    
+    # 3. 最新結果のシンボリックリンク（簡単アクセス用）
+    latest_study = 'optuna_results/latest_study.pkl'
+    latest_params = 'optuna_results/latest_params.json'
+    
+    # Windows対応
+    try:
+        if os.path.exists(latest_study):
+            os.remove(latest_study)
+        if os.path.exists(latest_params):
+            os.remove(latest_params)
+        
+        import shutil
+        shutil.copy2(study_path, latest_study)
+        shutil.copy2(best_params_path, latest_params)
+    except:
+        pass
+    
+    print(f"    ✅ Study保存: {study_path}")
+    print(f"    ✅ パラメータ保存: {best_params_path}")
+    print(f"    ✅ 最新結果: optuna_results/latest_*")
+    print(f"    📊 Best AUC: {study.best_value:.6f}")
+    print(f"    🎯 Best Trial: {study.best_trial.number}")
+
+def load_optuna_results(file_path=None):
+    """保存されたOptuna結果を読み込み"""
+    
+    import pickle
+    import json
+    import os
+    
+    if file_path is None:
+        # 最新結果を読み込み
+        file_path = 'optuna_results/latest_study.pkl'
+    
+    if not os.path.exists(file_path):
+        print(f"❌ ファイルが見つかりません: {file_path}")
+        return None, None
+    
+    print(f"\n📂 Optuna結果読み込み中...")
+    
+    # Study読み込み
+    with open(file_path, 'rb') as f:
+        study = pickle.load(f)
+    
+    # パラメータ読み込み
+    params_path = file_path.replace('study_', 'best_params_').replace('.pkl', '.json')
+    if os.path.exists(params_path):
+        with open(params_path, 'r', encoding='utf-8') as f:
+            results_data = json.load(f)
+    else:
+        results_data = None
+    
+    print(f"    ✅ Study読み込み完了")
+    print(f"    📊 Best AUC: {study.best_value:.6f}")
+    print(f"    🎯 Best Trial: {study.best_trial.number}")
+    print(f"    📋 Total Trials: {len(study.trials)}")
+    
+    return study, results_data
+
+def list_saved_results():
+    """保存された結果一覧表示"""
+    
+    import os
+    import json
+    
+    results_dir = 'optuna_results'
+    if not os.path.exists(results_dir):
+        print("📁 保存された結果はありません")
+        return []
+    
+    print(f"\n📋 保存されたOptuna結果一覧:")
+    
+    json_files = [f for f in os.listdir(results_dir) if f.startswith('best_params_') and f.endswith('.json')]
+    json_files.sort(reverse=True)  # 新しい順
+    
+    results = []
+    for i, file in enumerate(json_files):
+        try:
+            with open(os.path.join(results_dir, file), 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            
+            print(f"    {i+1}. {data['timestamp']} - AUC: {data['best_auc']:.6f} (Trial {data['best_trial']})")
+            results.append(data)
+        except:
+            continue
+    
+    return results
 
 # =============================================================================
 # 5. 全期間評価
@@ -561,7 +689,10 @@ def main():
     print("⚡ Step 1: 短縮版Optuna最適化")
     print("="*60)
     
-    best_params, best_auc, optuna_success = create_short_optuna_study()
+    study = create_short_optuna_study()
+    best_params = study.best_params
+    best_auc = study.best_value
+    optuna_success = best_auc >= 0.60  # 成功判定
     
     # 全期間評価
     print("\n" + "="*60)
