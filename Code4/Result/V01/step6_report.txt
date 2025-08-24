@@ -1,0 +1,42 @@
+
+# Code4 Step 6: 最終予測レポート
+# 実験名: 20250823_164551
+# 実行日時: 2025-08-24 16:16:22.445516+09:00
+
+## 実行結果
+✅ test.csv最終予測完了
+✅ 確率調整完了
+✅ 営業リスト生成完了
+✅ 最終出力ファイル作成完了
+
+## 予測結果統計
+- 総予測数: 6000
+- 平均確率: 0.0020
+- 確率標準偏差: 0.0016
+- 確率範囲: 0.0001 - 0.0108
+
+## 営業リスト統計
+- 高優先度顧客: 0件
+- 中優先度顧客: 6000件
+- 高優先度閾値: 0.0034
+- 中優先度閾値: 0.0011
+
+## 出力ファイル
+- 最終予測ファイル: 6000件
+- 最終予測ファイル（見出しなし）: 6000件
+- 確率のみファイル: 6000件
+- 高優先度営業リスト: 0件
+- 優先リスト: 6000件
+
+## 保存ファイル
+- 中間ファイル: /content/drive/MyDrive/MDXQ/temp/06_final_prediction_complete.pkl
+- 最終結果: /content/drive/MyDrive/MDXQ/experiments/20250823_164551results/06_final_prediction_complete.pkl
+- 最終予測CSV: /content/drive/MyDrive/MDXQ/experiments/20250823_164551results/test_predictions_final.csv
+- 最終予測CSV（見出しなし）: /content/drive/MyDrive/MDXQ/experiments/20250823_164551results/test_predictions_final_no_header.csv
+- 確率のみCSV: /content/drive/MyDrive/MDXQ/experiments/20250823_164551results/test_prediction_stacked_no_header.csv
+- 高優先度営業リスト: /content/drive/MyDrive/MDXQ/experiments/20250823_164551results/high_priority_sales_list.csv
+- 優先リスト: /content/drive/MyDrive/MDXQ/experiments/20250823_164551results/priority_sales_list.csv
+- レポート: /content/drive/MyDrive/MDXQ/experiments/20250823_164551reports/step6_report.txt
+
+## 次のステップ
+Step 7: test.csv予測完了 (07_step7_test_prediction_complete.py)

@@ -1,0 +1,188 @@
+
+# Code4 Step 3: モデルA最適化レポート
+# 実験名: 20250823_164551
+# 実行日時: 2025-08-24 14:36:13.446796+09:00
+
+## 実行結果
+✅ モデルA最適化完了（Coverage Model、AUC最大化）
+✅ 期間別独立処理完了
+✅ 混同行列分析完了
+✅ 特徴量重要度比較完了
+
+## 最適化設定
+- Optuna試行回数: 100
+- 最適化タイムアウト: 3600秒
+- クロスバリデーション: StratifiedKFold(5分割)
+- Early Stopping Rounds: 50
+- 評価指標: AUC
+- 高速モード: 有効
+
+### period_1
+- データサイズ: 80000
+- 最適AUC: 0.7547
+- 特徴量数: 83
+
+#### 最適パラメータ
+- learning_rate: 0.06020237261697774
+- num_leaves: 203
+- max_depth: 11
+- reg_alpha: 0.9796464996812289
+- reg_lambda: 0.6945531154741218
+- subsample: 0.8307796695558711
+- colsample_bytree: 0.8146167634003676
+- min_child_weight: 3
+- min_child_samples: 11
+
+### period_2
+- データサイズ: 82000
+- 最適AUC: 0.7525
+- 特徴量数: 83
+
+#### 最適パラメータ
+- learning_rate: 0.01357658404572634
+- num_leaves: 293
+- max_depth: 12
+- reg_alpha: 0.6895366011206421
+- reg_lambda: 0.9946311067150785
+- subsample: 0.7094975278484695
+- colsample_bytree: 0.6989696710410407
+- min_child_weight: 1
+- min_child_samples: 70
+
+### period_3
+- データサイズ: 84000
+- 最適AUC: 0.7498
+- 特徴量数: 83
+
+#### 最適パラメータ
+- learning_rate: 0.01357658404572634
+- num_leaves: 293
+- max_depth: 12
+- reg_alpha: 0.6895366011206421
+- reg_lambda: 0.9946311067150785
+- subsample: 0.7094975278484695
+- colsample_bytree: 0.6989696710410407
+- min_child_weight: 1
+- min_child_samples: 70
+
+### period_4
+- データサイズ: 86000
+- 最適AUC: 0.7458
+- 特徴量数: 83
+
+#### 最適パラメータ
+- learning_rate: 0.01357658404572634
+- num_leaves: 293
+- max_depth: 12
+- reg_alpha: 0.6895366011206421
+- reg_lambda: 0.9946311067150785
+- subsample: 0.7094975278484695
+- colsample_bytree: 0.6989696710410407
+- min_child_weight: 1
+- min_child_samples: 70
+
+### period_5
+- データサイズ: 88000
+- 最適AUC: 0.7468
+- 特徴量数: 83
+
+#### 最適パラメータ
+- learning_rate: 0.05749842747226881
+- num_leaves: 233
+- max_depth: 12
+- reg_alpha: 0.9960169893612135
+- reg_lambda: 0.9990127045401263
+- subsample: 0.788074345207991
+- colsample_bytree: 0.8235194332173258
+- min_child_weight: 1
+- min_child_samples: 73
+
+### period_6
+- データサイズ: 90000
+- 最適AUC: 0.7419
+- 特徴量数: 83
+
+#### 最適パラメータ
+- learning_rate: 0.03898918111539315
+- num_leaves: 207
+- max_depth: 11
+- reg_alpha: 0.04320084954098097
+- reg_lambda: 0.6449461644908445
+- subsample: 0.9366557609400961
+- colsample_bytree: 0.8419287249682939
+- min_child_weight: 7
+- min_child_samples: 77
+
+## 混同行列分析結果
+
+### period_1
+- 正解率: 0.9938
+- 適合率: 0.9988
+- 再現率: 0.9698
+- F1スコア: 0.9841
+- TP: 15302, FP: 19
+- TN: 64203, FN: 476
+
+### period_2
+- 正解率: 0.8615
+- 適合率: 0.9497
+- 再現率: 0.3159
+- F1スコア: 0.4741
+- TP: 5119, FP: 271
+- TN: 65525, FN: 11085
+
+### period_3
+- 正解率: 0.8596
+- 適合率: 0.9488
+- 再現率: 0.3074
+- F1スコア: 0.4644
+- TP: 5114, FP: 276
+- TN: 67089, FN: 11521
+
+### period_4
+- 正解率: 0.8561
+- 適合率: 0.9460
+- 再現率: 0.2914
+- F1スコア: 0.4455
+- TP: 4973, FP: 284
+- TN: 68649, FN: 12094
+
+### period_5
+- 正解率: 0.9848
+- 適合率: 0.9952
+- 再現率: 0.9281
+- F1スコア: 0.9605
+- TP: 16242, FP: 78
+- TN: 70422, FN: 1258
+
+### period_6
+- 正解率: 0.9230
+- 適合率: 0.9778
+- 再現率: 0.6272
+- F1スコア: 0.7642
+- TP: 11226, FP: 255
+- TN: 71846, FN: 6673
+
+## 特徴量重要度比較結果
+- 総特徴量数: 83
+- 期間数: 6
+
+### 上位10個の特徴量
+ 1. 取得価額_x: 14145.00 ± 1453.38
+ 2. 基準年月: 13890.17 ± 1964.52
+ 3. 損益率: 12636.17 ± 1451.59
+ 4. 評価損益: 10546.17 ± 1094.85
+ 5. 月次変動率: 10330.83 ± 1513.96
+ 6. 日経平均_終値_mean: 7356.67 ± 1096.70
+ 7. 日経平均_始値_mean: 7294.83 ± 961.77
+ 8. 日経平均_安値_mean: 6572.00 ± 923.80
+ 9. 日経平均_高値_mean: 6101.50 ± 857.41
+10. 損益率_vs_市場: 5154.50 ± 1724.02
+
+## 保存ファイル
+- 中間ファイル: /content/drive/MyDrive/MDXQ/temp/03_model_a_optimization_complete.pkl
+- 最終結果: /content/drive/MyDrive/MDXQ/experiments/20250823_164551results/03_model_a_optimization_complete.pkl
+- レポート: /content/drive/MyDrive/MDXQ/experiments/20250823_164551reports/step3_report.txt
+
+## 次のステップ
+Step 4: モデルB最適化 (04_step4_model_b_optimization.py)

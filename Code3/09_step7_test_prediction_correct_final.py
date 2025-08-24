@@ -490,6 +490,126 @@ class Step7TestPredictionCorrectFinal:
             print(f"    📋 トレースバック: {traceback.format_exc()}")
             return None, None, None
     
+    def check_train_test_features(self, train_features, test_features, period):
+        """Train/Test特徴量の一貫性チェック"""
+        
+        print(f"\n🔍 期間{period}: Train/Test特徴量チェック中...")
+        
+        # 1. 基本統計の比較
+        print(f"    📊 基本統計比較:")
+        
+        # 期間フラグを除外した特徴量列を特定
+        train_feature_cols = [col for col in train_features.columns if 'train_term_' not in col and 'test_term_' not in col]
+        test_feature_cols = [col for col in test_features.columns if 'train_term_' not in col and 'test_term_' not in col]
+        
+        print(f"      - Train特徴量数: {len(train_feature_cols)}")
+        print(f"      - Test特徴量数: {len(test_feature_cols)}")
+        print(f"      - Trainサンプル数: {train_features.shape[0]}")
+        print(f"      - Testサンプル数: {test_features.shape[0]}")
+        
+        # 2. 特徴量名の比較
+        train_cols = set(train_feature_cols)
+        test_cols = set(test_feature_cols)
+        
+        missing_in_test = train_cols - test_cols
+        extra_in_test = test_cols - train_cols
+        
+        print(f"    📋 特徴量名比較:")
+        print(f"      - 共通特徴量数: {len(train_cols & test_cols)}")
+        print(f"      - Testで不足: {len(missing_in_test)}")
+        print(f"      - Testで余分: {len(extra_in_test)}")
+        
+        if missing_in_test:
+            print(f"      - 不足している特徴量: {list(missing_in_test)[:5]}...")
+        if extra_in_test:
+            print(f"      - 余分な特徴量: {list(extra_in_test)[:5]}...")
+        
+        # 3. 基本統計の詳細比較
+        common_cols = list(train_cols & test_cols)
+        if common_cols:
+            print(f"    📈 共通特徴量の統計比較:")
+            for col in common_cols[:3]:  # 最初の3つだけ表示
+                train_mean = train_features[col].mean()
+                test_mean = test_features[col].mean()
+                train_std = train_features[col].std()
+                test_std = test_features[col].std()
+                
+                print(f"      - {col}:")
+                print(f"        平均: Train={train_mean:.3f}, Test={test_mean:.3f}, 差={abs(train_mean-test_mean):.3f}")
+                print(f"        標準偏差: Train={train_std:.3f}, Test={test_std:.3f}, 差={abs(train_std-test_std):.3f}")
+        
+        # 4. 構築率の計算
+        construction_rate = len(common_cols) / len(train_cols) * 100
+        print(f"    🎯 構築率: {construction_rate:.1f}% ({len(common_cols)}/{len(train_cols)})")
+        
+        # 5. 警告と推奨事項
+        if construction_rate < 100:
+            print(f"    ⚠️  警告: 構築率が100%未満です")
+            print(f"    💡 推奨: 不足している特徴量の構築ロジックを確認してください")
+        
+        if len(missing_in_test) > 0:
+            print(f"    ❌ 問題: {len(missing_in_test)}個の特徴量が不足しています")
+        
+        return {
+            'construction_rate': construction_rate,
+            'missing_features': list(missing_in_test),
+            'common_features': len(common_cols),
+            'total_train_features': len(train_cols)
+        }
+
+    def check_period_consistency(self, all_train_features, all_test_features):
+        """期間別一貫性チェック"""
+        
+        print(f"\n🔍 期間別一貫性チェック中...")
+        
+        periods = sorted(all_train_features.keys())
+        
+        # 1. 各期間の特徴量数チェック
+        print(f"    📊 期間別特徴量数:")
+        for period in periods:
+            train_count = all_train_features[period].shape[1]
+            test_count = all_test_features[period].shape[1]
+            print(f"      - 期間{period}: Train={train_count}, Test={test_count}")
+        
+        # 2. 特徴量名の一貫性チェック
+        all_train_cols = set()
+        all_test_cols = set()
+        
+        for period in periods:
+            all_train_cols.update(all_train_features[period].columns)
+            all_test_cols.update(all_test_features[period].columns)
+        
+        print(f"    📋 全期間特徴量名:")
+        print(f"      - Train全期間: {len(all_train_cols)}種類")
+        print(f"      - Test全期間: {len(all_test_cols)}種類")
+        print(f"      - 共通: {len(all_train_cols & all_test_cols)}種類")
+        
+        # 3. 期間間での一貫性
+        if len(periods) > 1:
+            first_period = periods[0]
+            first_train_cols = set(all_train_features[first_period].columns)
+            first_test_cols = set(all_test_features[first_period].columns)
+            
+            consistent_train = True
+            consistent_test = True
+            
+            for period in periods[1:]:
+                if set(all_train_features[period].columns) != first_train_cols:
+                    consistent_train = False
+                if set(all_test_features[period].columns) != first_test_cols:
+                    consistent_test = False
+            
+            print(f"    🔄 期間間一貫性:")
+            print(f"      - Train特徴量一貫性: {'✅' if consistent_train else '❌'}")
+            print(f"      - Test特徴量一貫性: {'✅' if consistent_test else '❌'}")
+        
+        return {
+            'train_consistency': consistent_train if len(periods) > 1 else True,
+            'test_consistency': consistent_test if len(periods) > 1 else True,
+            'total_train_features': len(all_train_cols),
+            'total_test_features': len(all_test_cols)
+        }
+    
     def predict_period(self, X_test, period):
         """特定期間の予測実行"""
         
@@ -728,8 +848,15 @@ class Step7TestPredictionCorrectFinal:
             print("    ❌ test.csv期間分割に失敗")
             return False
         
+        # Train特徴量の期間別分割
+        train_features_by_period = None
+        if self.enhanced_features is not None and isinstance(self.enhanced_features, pd.DataFrame):
+            train_features_by_period = self.split_train_features_by_periods(self.enhanced_features)
+        
         # 各期間ごとに特徴量構築と予測実行
         all_predictions = {}
+        all_train_features = {}
+        all_test_features = {}
         
         for period in range(1, 7):
             period_key = f'period_{period}'
@@ -745,6 +872,34 @@ class Step7TestPredictionCorrectFinal:
                 
                 X_test, id_values, customer_id_values = result
                 
+                # Train特徴量の取得（比較用）
+                print(f"    🔍 Train特徴量データ確認中...")
+                
+                # 期間別Train特徴量の取得
+                if train_features_by_period and period_key in train_features_by_period:
+                    train_features = train_features_by_period[period_key]
+                    all_train_features[period_key] = train_features
+                    all_test_features[period_key] = X_test
+                    
+                    print(f"      ✅ Train特徴量取得成功: {train_features.shape}")
+                    
+                    # Train/Test特徴量チェック
+                    check_result = self.check_train_test_features(train_features, X_test, period)
+                    
+                    # 特徴量重要度比較
+                    importance_result = self.compare_feature_importance(train_features, X_test, period)
+                    
+                    # 構築率が低い場合は警告
+                    if check_result['construction_rate'] < 100:
+                        print(f"    ⚠️  警告: 期間{period}の構築率が{check_result['construction_rate']:.1f}%です")
+                        print(f"    💡 不足している特徴量: {check_result['missing_features'][:5]}...")
+                else:
+                    print(f"      ❌ Train特徴量データが見つかりません")
+                    print(f"      - period_key: {period_key}")
+                    print(f"      - train_features_by_period存在: {train_features_by_period is not None}")
+                    if train_features_by_period:
+                        print(f"      - available keys: {list(train_features_by_period.keys())}")
+                
                 # 予測実行
                 predictions = self.predict_period(X_test, period)
                 if predictions is None:
@@ -756,6 +911,29 @@ class Step7TestPredictionCorrectFinal:
             else:
                 print(f"    ⚠️ 期間{period}のデータが空です")
         
+        # 期間別一貫性チェック
+        print(f"\n🔍 期間別一貫性チェック準備中...")
+        print(f"  - all_train_features keys: {list(all_train_features.keys())}")
+        print(f"  - all_test_features keys: {list(all_test_features.keys())}")
+        
+        if len(all_train_features) > 0 and len(all_test_features) > 0:
+            consistency_result = self.check_period_consistency(all_train_features, all_test_features)
+            
+            print(f"\n📊 期間別一貫性チェック結果:")
+            print(f"    - Train特徴量一貫性: {'✅' if consistency_result['train_consistency'] else '❌'}")
+            print(f"    - Test特徴量一貫性: {'✅' if consistency_result['test_consistency'] else '❌'}")
+            print(f"    - 総Train特徴量数: {consistency_result['total_train_features']}")
+            print(f"    - 総Test特徴量数: {consistency_result['total_test_features']}")
+            
+            if not consistency_result['train_consistency'] or not consistency_result['test_consistency']:
+                print(f"    ⚠️  警告: 期間間で特徴量の一貫性がありません")
+                print(f"    💡 推奨: 特徴量構築ロジックを確認してください")
+        else:
+            print(f"  ❌ Train/Test特徴量データが不足しています")
+            print(f"    - all_train_features: {len(all_train_features)}期間")
+            print(f"    - all_test_features: {len(all_test_features)}期間")
+            print(f"    💡 Train/Test特徴量チェックをスキップします")
+        
         # 予測結果をIDと確率の2列で保存
         if not self.save_predictions_with_ids(all_predictions, test_df):
             return False
@@ -766,6 +944,134 @@ class Step7TestPredictionCorrectFinal:
         
         print("\n✅ Step 7完了！")
         return True
+
+    def split_train_features_by_periods(self, enhanced_features_df):
+        """Train特徴量を期間別に分割"""
+        
+        print(f"\n🔧 Train特徴量期間別分割中...")
+        print(f"  - 元データ形状: {enhanced_features_df.shape}")
+        
+        # 期間フラグ列を探す
+        period_columns = [col for col in enhanced_features_df.columns if 'train_term_' in col or 'term_' in col]
+        print(f"  - 発見された期間フラグ: {period_columns}")
+        
+        # 期間フラグを除外した特徴量列を特定
+        feature_columns = [col for col in enhanced_features_df.columns if 'train_term_' not in col and 'test_term_' not in col]
+        print(f"  - 特徴量列数: {len(feature_columns)}")
+        print(f"  - 期間フラグ列数: {len(period_columns)}")
+        
+        if not period_columns:
+            print(f"  ❌ 期間フラグが見つかりません")
+            return None
+        
+        # 期間別に分割
+        train_features_by_period = {}
+        
+        for i, period_col in enumerate(period_columns, 1):
+            period_key = f'period_{i}'
+            
+            # 該当期間のデータを抽出
+            period_mask = enhanced_features_df[period_col] == 1
+            period_data = enhanced_features_df[period_mask].copy()
+            
+            if not period_data.empty:
+                # 期間フラグを除外して特徴量のみを保持
+                period_features = period_data[feature_columns].copy()
+                train_features_by_period[period_key] = period_features
+                print(f"  ✅ {period_key}: {period_features.shape}")
+            else:
+                print(f"  ⚠️  {period_key}: データなし")
+        
+        return train_features_by_period
+
+    def compare_feature_importance(self, train_features, test_features, period):
+        """特徴量重要度の比較"""
+        
+        print(f"\n📊 期間{period}: 特徴量重要度比較中...")
+        
+        # 1. 基本統計の比較
+        print(f"    📈 基本統計比較:")
+        
+        # 共通の特徴量を特定（期間フラグを除外）
+        train_cols = set([col for col in train_features.columns if 'train_term_' not in col and 'test_term_' not in col])
+        test_cols = set([col for col in test_features.columns if 'train_term_' not in col and 'test_term_' not in col])
+        common_cols = list(train_cols & test_cols)
+        
+        print(f"      - 共通特徴量数: {len(common_cols)}")
+        print(f"      - Train特徴量数: {len(train_cols)}")
+        print(f"      - Test特徴量数: {len(test_cols)}")
+        
+        if not common_cols:
+            print(f"      ❌ 共通特徴量がありません")
+            return None
+        
+        # 2. 各特徴量の統計比較
+        print(f"    📊 特徴量別統計比較:")
+        
+        comparison_results = {}
+        
+        for col in common_cols[:5]:  # 最初の5つだけ表示
+            train_stats = {
+                'mean': train_features[col].mean(),
+                'std': train_features[col].std(),
+                'min': train_features[col].min(),
+                'max': train_features[col].max(),
+                'median': train_features[col].median()
+            }
+            
+            test_stats = {
+                'mean': test_features[col].mean(),
+                'std': test_features[col].std(),
+                'min': test_features[col].min(),
+                'max': test_features[col].max(),
+                'median': test_features[col].median()
+            }
+            
+            # 統計の差を計算
+            diff_stats = {
+                'mean_diff': abs(train_stats['mean'] - test_stats['mean']),
+                'std_diff': abs(train_stats['std'] - test_stats['std']),
+                'range_diff': abs((train_stats['max'] - train_stats['min']) - (test_stats['max'] - test_stats['min']))
+            }
+            
+            comparison_results[col] = {
+                'train': train_stats,
+                'test': test_stats,
+                'diff': diff_stats
+            }
+            
+            print(f"      - {col}:")
+            print(f"        平均: Train={train_stats['mean']:.3f}, Test={test_stats['mean']:.3f}, 差={diff_stats['mean_diff']:.3f}")
+            print(f"        標準偏差: Train={train_stats['std']:.3f}, Test={test_stats['std']:.3f}, 差={diff_stats['std_diff']:.3f}")
+            print(f"        範囲: Train={train_stats['max']-train_stats['min']:.3f}, Test={test_stats['max']-test_stats['min']:.3f}, 差={diff_stats['range_diff']:.3f}")
+        
+        # 3. 分布の類似度評価
+        print(f"    🎯 分布類似度評価:")
+        
+        total_diff = 0
+        feature_count = 0
+        
+        for col in common_cols:
+            train_mean = train_features[col].mean()
+            test_mean = test_features[col].mean()
+            
+            if train_mean != 0:
+                relative_diff = abs(train_mean - test_mean) / abs(train_mean)
+                total_diff += relative_diff
+                feature_count += 1
+        
+        if feature_count > 0:
+            avg_relative_diff = total_diff / feature_count
+            print(f"      - 平均相対差: {avg_relative_diff:.3f}")
+            
+            if avg_relative_diff > 0.5:
+                print(f"      ⚠️  警告: 分布に大きな違いがあります")
+            elif avg_relative_diff > 0.2:
+                print(f"      ⚠️  注意: 分布に中程度の違いがあります")
+            else:
+                print(f"      ✅ 分布は比較的類似しています")
+        
+        return comparison_results
 
 def main():
     """メイン実行関数"""
@@ -782,6 +1088,8 @@ def main():
         print("  📊 test.csv読み込み")
         print("  🔧 test.csv期間別6分割")
         print("  🔧 期間別特徴量構築")
+        print("  🔍 Train/Test特徴量チェック")
+        print("  🔄 期間別一貫性チェック")
         print("  🎯 期間別予測実行")
         print("  💾 IDと確率の2列で保存")
         print("  📊 期間1-6積み上げCSV作成")
